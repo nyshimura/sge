@@ -13,7 +13,7 @@ class MPPix {
     /**
      * Gera um pagamento PIX no Mercado Pago (API v1)
      */
-    public function createPayment($amount, $description, $email, $firstName, $refId) {
+    public function createPayment($amount, $description, $email, $firstName, $refId, $lastName = '', $cpf = '') {
         $url = 'https://api.mercadopago.com/v1/payments';
 
         // Garante e-mail válido
@@ -25,14 +25,28 @@ class MPPix {
         // Gera uma chave de idempotência robusta (igual ao seu exemplo recharge.php)
         $idempotencyKey = 'PIX-' . $refId . '-' . uniqid();
 
+        $payer = [
+            'email' => $validEmail,
+            'first_name' => $firstName
+        ];
+
+        if (!empty($lastName)) {
+            $payer['last_name'] = $lastName;
+        }
+
+        $cleanCpf = preg_replace('/[^0-9]/', '', (string)$cpf);
+        if (!empty($cleanCpf) && (strlen($cleanCpf) === 11 || strlen($cleanCpf) === 14)) {
+            $payer['identification'] = [
+                'type' => strlen($cleanCpf) === 11 ? 'CPF' : 'CNPJ',
+                'number' => $cleanCpf
+            ];
+        }
+
         $data = [
             'transaction_amount' => $floatAmount,
             'description' => substr($description, 0, 255),
             'payment_method_id' => 'pix',
-            'payer' => [
-                'email' => $validEmail,
-                'first_name' => $firstName
-            ],
+            'payer' => $payer,
             'external_reference' => (string)$refId
             // 'notification_url' => 'https://seusite.com/webhook', // Descomente e ajuste quando tiver webhook
         ];
