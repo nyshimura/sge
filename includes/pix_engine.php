@@ -38,8 +38,12 @@ function processPixRequest($paymentId, $studentId, $pdo) {
         if (file_exists($handlerPath)) {
             require_once $handlerPath;
             
+            // Obtém contexto detalhado para identificação rica no Banco Inter
+            $ctx = getPaymentPixContext($paymentId, $pdo);
+            $interDesc = $ctx ? $ctx['description'] : ("SGE #$paymentId | Mensalidade Escolar");
+
             // Chama função do Inter (que retorna 'copia_e_cola')
-            $result = gerarPixInter($payData['amount'], $paymentId, "Mensalidade Escolar");
+            $result = gerarPixInter($payData['amount'], $paymentId, $interDesc);
             
             // ADAPTAÇÃO: O Inter não gera imagem nativamente.
             // Vamos usar a biblioteca 'phpqrcode' que você JÁ TEM no qr_generator.php para gerar a imagem do Inter também!

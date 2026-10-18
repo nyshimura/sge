@@ -15,6 +15,109 @@ if (file_exists(__DIR__ . '/../libs/mp/MPPix.php')) {
 }
 
 /**
+ * Formata o nome do aluno de forma inteligente para caber na mensagem do Pix
+ */
+function formatPixName($fullName, $maxLen = 32) {
+    $fullName = trim(preg_replace('/\s+/', ' ', $fullName));
+    if (mb_strlen($fullName, 'UTF-8') <= $maxLen) {
+        return $fullName;
+    }
+    $parts = explode(' ', $fullName);
+    if (count($parts) <= 2) {
+        return mb_strimwidth($fullName, 0, $maxLen, '', 'UTF-8');
+    }
+    $first = $parts[0];
+    $last = $parts[count($parts) - 1];
+    
+    // Tenta primeiro + segundo + último se couber
+    if (count($parts) >= 3) {
+        $candidate = $first . ' ' . $parts[1] . ' ' . $last;
+        if (mb_strlen($candidate, 'UTF-8') <= $maxLen) {
+            return $candidate;
+        }
+    }
+    
+    // Tenta primeiro + último
+    $candidate = $first . ' ' . $last;
+    if (mb_strlen($candidate, 'UTF-8') <= $maxLen) {
+        return $candidate;
+    }
+    
+    return mb_strimwidth($fullName, 0, $maxLen, '', 'UTF-8');
+}
+
+/**
+ * Busca e formata o contexto completo do pagamento para identificação no Pix
+ */
+function getPaymentPixContext($paymentId, $pdo) {
+    $stmtPay = $pdo->prepare("
+        SELECT p.id, p.amount, p.studentId, p.referenceDate, p.dueDate,
+               c.name as courseName, 
+               u.email, u.firstName, u.lastName, u.cpf, u.age,
+               u.guardianName, u.guardianCPF, u.guardianEmail
+        FROM payments p
+        JOIN users u ON p.studentId = u.id
+        JOIN courses c ON p.courseId = c.id
+        WHERE p.id = :pid
+    ");
+    $stmtPay->execute([':pid' => $paymentId]);
+    $payment = $stmtPay->fetch(PDO::FETCH_ASSOC);
+
+    if (!$payment) {
+        return null;
+    }
+
+    // Nome completo do aluno
+    $studentFullName = trim(($payment['firstName'] ?? '') . ' ' . ($payment['lastName'] ?? ''));
+    if (empty($studentFullName)) {
+        $studentFullName = 'Aluno #' . $payment['studentId'];
+    }
+
+    // Dados do pagador (se for menor de idade e tiver dados do responsável cadastrados)
+    $payerFirstName = $payment['firstName'];
+    $payerLastName  = $payment['lastName'] ?? '';
+    $payerCpf       = $payment['cpf'] ?? '';
+    $payerEmail     = $payment['email'] ?? '';
+
+    if (!empty($payment['age']) && $payment['age'] < 18 && !empty($payment['guardianName'])) {
+        $guardianParts = preg_split('/\s+/', trim($payment['guardianName']));
+        $payerFirstName = array_shift($guardianParts);
+        $payerLastName  = implode(' ', $guardianParts);
+        if (!empty($payment['guardianCPF'])) {
+            $payerCpf = $payment['guardianCPF'];
+        }
+        if (!empty($payment['guardianEmail']) && filter_var($payment['guardianEmail'], FILTER_VALIDATE_EMAIL)) {
+            $payerEmail = $payment['guardianEmail'];
+        }
+    }
+
+    // Mês/Ano de referência da mensalidade
+    $refDate = !empty($payment['referenceDate']) ? $payment['referenceDate'] : (!empty($payment['dueDate']) ? $payment['dueDate'] : date('Y-m-d'));
+    $refMonth = date('m/Y', strtotime($refDate));
+
+    // Formatação limpa dos campos
+    $studentShort = formatPixName($studentFullName, 32);
+    $courseShort  = rtrim(mb_strimwidth($payment['courseName'] ?? 'Curso', 0, 25, '', 'UTF-8'), " -:,");
+
+    // Mensagem amigável para extrato e comprovante (Máx 140 caracteres pelo padrão Bacen)
+    $description = "SGE #{$payment['id']} | Aluno: {$studentShort} | Curso: {$courseShort} | Ref: {$refMonth}";
+    $description = mb_strimwidth(trim(preg_replace('/[\r\n\t]+/', ' ', $description)), 0, 140, '', 'UTF-8');
+
+    return [
+        'payment'         => $payment,
+        'studentFullName' => $studentFullName,
+        'studentShort'    => $studentShort,
+        'courseShort'     => $courseShort,
+        'refMonth'        => $refMonth,
+        'description'     => $description,
+        'payerFirstName'  => $payerFirstName,
+        'payerLastName'   => $payerLastName,
+        'payerCpf'        => $payerCpf,
+        'payerEmail'      => $payerEmail
+    ];
+}
+
+/**
  * CLASSE PARA PIX MANUAL (BR Code)
  */
 class PixPayload {
@@ -22,6 +125,7 @@ class PixPayload {
     const ID_MERCHANT_ACCOUNT_INFORMATION = '26';
     const ID_MERCHANT_ACCOUNT_INFORMATION_GUI = '00';
     const ID_MERCHANT_ACCOUNT_INFORMATION_KEY = '01';
+    const ID_MERCHANT_ACCOUNT_INFORMATION_DESCRIPTION = '02';
     const ID_MERCHANT_CATEGORY_CODE = '52';
     const ID_TRANSACTION_CURRENCY = '53';
     const ID_TRANSACTION_AMOUNT = '54';
@@ -33,12 +137,14 @@ class PixPayload {
     const ID_CRC16 = '63';
 
     private $pixKey;
+    private $description;
     private $merchantName;
     private $merchantCity;
     private $amount;
     private $txid;
 
     public function setPixKey($pixKey) { $this->pixKey = $pixKey; return $this; }
+    public function setDescription($desc) { $this->description = mb_strimwidth($desc, 0, 40, '', 'UTF-8'); return $this; }
     public function setMerchantName($merchantName) { $this->merchantName = $merchantName; return $this; }
     public function setMerchantCity($merchantCity) { $this->merchantCity = $merchantCity; return $this; }
     public function setAmount($amount) { $this->amount = (string)number_format($amount, 2, '.', ''); return $this; }
@@ -52,7 +158,8 @@ class PixPayload {
     private function getMerchantAccountInformation() {
         $gui = $this->getValue(self::ID_MERCHANT_ACCOUNT_INFORMATION_GUI, 'br.gov.bcb.pix');
         $key = $this->getValue(self::ID_MERCHANT_ACCOUNT_INFORMATION_KEY, $this->pixKey);
-        return $this->getValue(self::ID_MERCHANT_ACCOUNT_INFORMATION, $gui . $key);
+        $desc = !empty($this->description) ? $this->getValue(self::ID_MERCHANT_ACCOUNT_INFORMATION_DESCRIPTION, $this->description) : '';
+        return $this->getValue(self::ID_MERCHANT_ACCOUNT_INFORMATION, $gui . $key . $desc);
     }
 
     private function getAdditionalDataFieldTemplate() {
@@ -99,23 +206,16 @@ function generatePixForPayment($paymentId, $pdo) {
     $settings = $pdo->query("SELECT * FROM system_settings WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
     
     // 2. Busca Perfil da Escola (Chave Pix Manual e Nome)
-    // --- CORREÇÃO: Busca a chave manual na tabela certa ---
     $school = $pdo->query("SELECT * FROM school_profile WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
 
-    // 3. Busca Dados do Pagamento
-    $stmtPay = $pdo->prepare("
-        SELECT p.id, p.amount, c.name as courseName, u.email, u.firstName 
-        FROM payments p
-        JOIN users u ON p.studentId = u.id
-        JOIN courses c ON p.courseId = c.id
-        WHERE p.id = :pid
-    ");
-    $stmtPay->execute([':pid' => $paymentId]);
-    $payment = $stmtPay->fetch(PDO::FETCH_ASSOC);
-
-    if (!$payment) {
+    // 3. Busca Dados Detalhados do Pagamento
+    $ctx = getPaymentPixContext($paymentId, $pdo);
+    if (!$ctx) {
         return ['success' => false, 'error' => 'Pagamento não encontrado.'];
     }
+
+    $payment = $ctx['payment'];
+    $desc = $ctx['description'];
 
     // --- CENÁRIO A: MERCADO PAGO ATIVO ---
     if (!empty($settings['mp_active']) && $settings['mp_active'] == 1 && !empty($settings['mp_access_token'])) {
@@ -126,15 +226,16 @@ function generatePixForPayment($paymentId, $pdo) {
 
         $mp = new MPPix($settings['mp_access_token']);
         
-        $email = filter_var($payment['email'], FILTER_VALIDATE_EMAIL) ? $payment['email'] : 'aluno@sistema.com';
-        $desc = "Pgto #" . $payment['id'] . " - " . substr($payment['courseName'], 0, 20);
+        $email = filter_var($ctx['payerEmail'], FILTER_VALIDATE_EMAIL) ? $ctx['payerEmail'] : 'aluno@sistema.com';
 
         $result = $mp->createPayment(
             $payment['amount'], 
             $desc, 
             $email, 
-            $payment['firstName'], 
-            $payment['id']
+            $ctx['payerFirstName'], 
+            $payment['id'],
+            $ctx['payerLastName'],
+            $ctx['payerCpf']
         );
 
         if ($result['success']) {
@@ -159,13 +260,14 @@ function generatePixForPayment($paymentId, $pdo) {
         return ['success' => false, 'error' => 'Chave PIX manual não configurada em Perfil da Escola e Mercado Pago inativo.'];
     }
 
-    $merchantName = !empty($school['schoolName']) ? substr($school['schoolName'], 0, 25) : 'Escola';
-    $merchantCity = !empty($school['city']) ? substr($school['city'], 0, 15) : 'SAO PAULO';
-    $txId = 'PGTO' . $payment['id'];
+    $merchantName = !empty($school['name']) ? substr($school['name'], 0, 25) : (!empty($school['schoolName']) ? substr($school['schoolName'], 0, 25) : 'Escola');
+    $merchantCity = !empty($school['schoolCity']) ? substr($school['schoolCity'], 0, 15) : (!empty($school['city']) ? substr($school['city'], 0, 15) : 'SAO PAULO');
+    $txId = 'SGE' . $payment['id'];
 
     // Gera o Payload (String Copia e Cola)
     $pixObj = (new PixPayload())
         ->setPixKey($pixKey)
+        ->setDescription("SGE #{$payment['id']} " . $ctx['studentShort'])
         ->setMerchantName($merchantName)
         ->setMerchantCity($merchantCity)
         ->setAmount($payment['amount'])
@@ -181,9 +283,6 @@ function generatePixForPayment($paymentId, $pdo) {
         $imageString = ob_get_contents(); 
         ob_end_clean();
         $imageBase64 = base64_encode($imageString);
-    } else {
-        // Fallback: Se não tiver a lib de imagem, retorna erro ou link externo
-        // return ['success' => false, 'error' => 'Biblioteca phpqrcode não encontrada.'];
     }
 
     return [

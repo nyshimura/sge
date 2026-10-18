@@ -28,19 +28,31 @@ function gerarPixInter($valor, $paymentId, $descricao) {
         return ['success' => false, 'error' => 'Chave Pix não cadastrada no Perfil da Escola.'];
     }
 
-    // 2. BUSCA DADOS DO ALUNO (Obrigatório para Inter)
-    $stmtUser = $pdo->prepare("SELECT u.firstName, u.lastName, u.cpf FROM payments p JOIN users u ON p.studentId = u.id WHERE p.id = :pid");
+    // 2. BUSCA DADOS DO ALUNO E RESPONSÁVEL (Obrigatório para Inter)
+    $stmtUser = $pdo->prepare("SELECT u.firstName, u.lastName, u.cpf, u.age, u.guardianName, u.guardianCPF FROM payments p JOIN users u ON p.studentId = u.id WHERE p.id = :pid");
     $stmtUser->execute([':pid' => $paymentId]);
     $user = $stmtUser->fetch(PDO::FETCH_ASSOC);
 
     // Sanitiza CPF (remove pontos e traços)
     $cpf = preg_replace('/[^0-9]/', '', $user['cpf'] ?? '');
-    
-    // Nome do aluno (limite de 200 chars)
-    $nome = mb_strimwidth(($user['firstName'] . ' ' . $user['lastName']), 0, 200, "", "UTF-8");
+    $nome = trim(($user['firstName'] ?? '') . ' ' . ($user['lastName'] ?? ''));
+
+    // Se aluno for menor ou não tiver CPF, usa o responsável legal caso cadastrado
+    if ((empty($cpf) || (!empty($user['age']) && $user['age'] < 18)) && !empty($user['guardianCPF'])) {
+        $guardianCpf = preg_replace('/[^0-9]/', '', $user['guardianCPF']);
+        if (!empty($guardianCpf)) {
+            $cpf = $guardianCpf;
+            if (!empty($user['guardianName'])) {
+                $nome = trim($user['guardianName']);
+            }
+        }
+    }
+
+    // Nome (limite de 200 chars)
+    $nome = mb_strimwidth($nome, 0, 200, "", "UTF-8");
 
     if (empty($cpf)) {
-        return ['success' => false, 'error' => 'O aluno precisa ter CPF cadastrado para gerar Pix Inter.'];
+        return ['success' => false, 'error' => 'O aluno (ou responsável) precisa ter CPF cadastrado para gerar Pix Inter.'];
     }
 
     // 3. AUTENTICAÇÃO OAUTH (Obter Token)
@@ -98,7 +110,7 @@ function gerarPixInter($valor, $paymentId, $descricao) {
             "original" => number_format($valor, 2, '.', '')
         ],
         "chave" => $chavePix,
-        "solicitacaoPagador" => mb_strimwidth($descricao, 0, 140, "", "UTF-8")
+        "solicitacaoPagador" => mb_strimwidth(trim(preg_replace('/[\r\n\t]+/', ' ', $descricao)), 0, 140, "", "UTF-8")
     ];
 
     $ch = curl_init();
