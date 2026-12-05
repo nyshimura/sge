@@ -45,10 +45,27 @@ try {
         
         // --- ATUALIZAÇÃO DOS DADOS DO USUÁRIO (Sempre atualiza dados cadastrais) ---
         $birthDate = !empty($inputData['birthDate']) ? $inputData['birthDate'] : null;
-        $guardianName = !empty($inputData['guardianName']) ? $inputData['guardianName'] : null;
-        $guardianCPF = !empty($inputData['guardianCPF']) ? $inputData['guardianCPF'] : null;
-        $guardianEmail = !empty($inputData['guardianEmail']) ? $inputData['guardianEmail'] : null;
-        $guardianPhone = !empty($inputData['guardianPhone']) ? $inputData['guardianPhone'] : null;
+        $guardianName = !empty($inputData['guardianName']) ? trim($inputData['guardianName']) : null;
+        $guardianCPF = !empty($inputData['guardianCPF']) ? trim($inputData['guardianCPF']) : null;
+        $guardianEmail = !empty($inputData['guardianEmail']) ? trim($inputData['guardianEmail']) : null;
+        $guardianPhone = !empty($inputData['guardianPhone']) ? trim($inputData['guardianPhone']) : null;
+
+        $isMinorStudent = false;
+        if ($birthDate) {
+            $dobObj = date_create($birthDate);
+            if ($dobObj) {
+                $ageYears = $dobObj->diff(new DateTime('today'))->y;
+                $isMinorStudent = ($ageYears < 18);
+            }
+        }
+        if ($isMinorStudent || $guardianCPF !== null) {
+            if (!$guardianCPF || !isValidCPF($guardianCPF)) {
+                $pdo->rollBack();
+                echo json_encode(['success' => false, 'message' => 'CPF do responsável financeiro inválido. Informe um CPF válido com 11 dígitos.']);
+                exit;
+            }
+            $guardianCPF = formatCPF($guardianCPF);
+        }
 
         if ($birthDate || $guardianName) {
             $sqlUser = "UPDATE users SET 

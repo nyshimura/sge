@@ -325,7 +325,7 @@ $courses = $stmt->fetchAll();
                             </div>
                             <div class="input-group">
                                 <label>CPF do Responsável *</label>
-                                <input type="text" name="guardianCPF" id="guardianCPF" value="<?php echo htmlspecialchars($me['guardianCPF']); ?>">
+                                <input type="text" name="guardianCPF" id="guardianCPF" maxlength="14" inputmode="numeric" placeholder="000.000.000-00" oninput="maskCPF(this)" value="<?php echo htmlspecialchars($me['guardianCPF']); ?>">
                             </div>
                         </div>
                         <div class="input-row">
@@ -439,12 +439,20 @@ $courses = $stmt->fetchAll();
 
         // Se menor, valida responsável
         if (isMinor()) {
-            const gName = document.getElementById('guardianName').value;
-            const gCPF = document.getElementById('guardianCPF').value;
+            const gName = document.getElementById('guardianName').value.trim();
+            const gCPFEl = document.getElementById('guardianCPF');
+            const gCPF = gCPFEl.value.trim();
             if (!gName || !gCPF) {
                 Swal.fire("Atenção", "Para menores de 18 anos, Nome e CPF do responsável são obrigatórios.", "warning");
                 return;
             }
+            if (!isValidCPF(gCPF)) {
+                gCPFEl.style.borderColor = '#dc2626';
+                gCPFEl.focus();
+                Swal.fire("CPF Inválido", "Informe um CPF válido para o responsável financeiro (11 dígitos no formato 000.000.000-00).", "warning");
+                return;
+            }
+            gCPFEl.style.borderColor = '';
         }
 
         // Se passou, carrega o contrato e avança
@@ -488,6 +496,29 @@ $courses = $stmt->fetchAll();
         const m = today.getMonth() - birthDate.getMonth();
         if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) age--;
         return age < 18;
+    }
+
+    function maskCPF(input) {
+        let v = (input.value || '').replace(/\D/g, '').slice(0, 11);
+        v = v.replace(/(\d{3})(\d)/, '$1.$2');
+        v = v.replace(/(\d{3})(\d)/, '$1.$2');
+        v = v.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
+        input.value = v;
+        input.style.borderColor = '';
+    }
+
+    function isValidCPF(cpf) {
+        const d = (cpf || '').replace(/\D/g, '');
+        if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+        for (let t = 9; t < 11; t++) {
+            let sum = 0;
+            for (let i = 0; i < t; i++) {
+                sum += parseInt(d.charAt(i), 10) * ((t + 1) - i);
+            }
+            const rem = ((10 * sum) % 11) % 10;
+            if (parseInt(d.charAt(t), 10) !== rem) return false;
+        }
+        return true;
     }
 
     function checkAge() {
