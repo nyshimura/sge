@@ -1,0 +1,20 @@
+# Conexão com banco de dados e credenciais de produção (NUNCA sobrescrever no auto-updater)
+config/database.php
+.env
+*.pem
+*.crt
+*.key
+certs/
+
+# Dumps de base de teste local
+database.sql
+sge.sql
+
+# Arquivos temporários e uploads em runtime
+uploads/
+assets/uploads/
+to_delete/
+verificar/
+*.log
+.DS_Store
+Thumbs.db
