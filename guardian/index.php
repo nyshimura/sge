@@ -197,9 +197,17 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Responsável - <?php echo htmlspecialchars($schoolName); ?></title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#27ae60">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Responsável SGE">
+    <link rel="apple-touch-icon" href="../assets/img/pwa-student-192.png">
     <link rel="stylesheet" href="../assets/css/student.css?v=2.0">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <style>
+        .sidebar-logo-img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; margin-right: 10px; background: #fff; border: 2px solid rgba(255,255,255,0.2); flex-shrink: 0; }
+        .school-name-text { font-size: 0.96rem; font-weight: 700; line-height: 1.2; }
         .g-alert { padding: 13px 16px; border-radius: 10px; margin-bottom: 16px; font-size: 0.9rem; font-weight: 600; }
         .g-alert-ok { background: #ecfdf5; color: #166534; border: 1px solid #bbf7d0; }
         .g-alert-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
@@ -224,17 +232,21 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
         .g-field { margin-bottom: 12px; }
         .g-field label { display: block; font-size: 0.82rem; font-weight: 700; color: #334155; margin-bottom: 4px; }
         .g-field input { width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.9rem; }
+        .table-responsive { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        .dash-table { width: 100%; border-collapse: collapse; background: #fff; white-space: nowrap; }
+        .dash-table th, .dash-table td { padding: 12px 14px; text-align: left; border-bottom: 1px solid #eee; }
+        .dash-table th { background: #f8fafc; font-weight: 700; color: #475569; font-size: 0.8rem; text-transform: uppercase; }
     </style>
 </head>
 <body>
     <div class="sidebar">
         <div class="sidebar-header">
             <?php if (!empty($schoolLogo)): ?>
-                <img src="<?php echo $schoolLogo; ?>" alt="Logo" style="width:40px;height:40px;border-radius:50%;object-fit:cover;margin-right:10px;background:#fff;">
+                <img src="<?php echo $schoolLogo; ?>" alt="Logo" class="sidebar-logo-img">
             <?php else: ?>
                 <i class="fas fa-user-shield"></i>
             <?php endif; ?>
-            <span style="font-size:1rem;font-weight:700;"><?php echo htmlspecialchars($schoolName); ?></span>
+            <span class="school-name-text"><?php echo htmlspecialchars($schoolName); ?></span>
         </div>
         <ul class="sidebar-menu">
             <li><a href="index.php" class="active"><i class="fas fa-users"></i> <span>Meus Filhos</span></a></li>
@@ -260,22 +272,22 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
             <?php echo $feedback; ?>
 
             <!-- KPIs -->
-            <div class="kpi-grid" style="margin-bottom:22px;">
-                <div class="kpi-card">
-                    <div class="kpi-icon" style="background:#dcfce7; color:#15803d;"><i class="fas fa-child"></i></div>
-                    <div class="kpi-info"><h4>Filhos Vinculados</h4><p><?php echo count($children); ?></p></div>
+            <div class="dashboard-stats" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 18px; margin-bottom: 26px;">
+                <div class="stat-card">
+                    <div class="stat-icon" style="background:#dcfce7; color:#15803d;"><i class="fas fa-child"></i></div>
+                    <div class="stat-info"><h4>Filhos Vinculados</h4><p><?php echo count($children); ?></p></div>
                 </div>
-                <div class="kpi-card">
-                    <div class="kpi-icon" style="background:#e0f2fe; color:#0369a1;"><i class="fas fa-book-open"></i></div>
-                    <div class="kpi-info"><h4>Cursos Ativos</h4><p><?php echo $totalActiveCourses; ?></p></div>
+                <div class="stat-card">
+                    <div class="stat-icon" style="background:#e0f2fe; color:#0369a1;"><i class="fas fa-book-open"></i></div>
+                    <div class="stat-info"><h4>Cursos Ativos</h4><p><?php echo $totalActiveCourses; ?></p></div>
                 </div>
-                <div class="kpi-card">
-                    <div class="kpi-icon" style="background:#fef3c7; color:#b45309;"><i class="fas fa-wallet"></i></div>
-                    <div class="kpi-info"><h4>Em Aberto</h4><p>R$ <?php echo number_format($totalPendingAmount, 2, ',', '.'); ?></p></div>
+                <div class="stat-card">
+                    <div class="stat-icon" style="background:#fef3c7; color:#b45309;"><i class="fas fa-wallet"></i></div>
+                    <div class="stat-info"><h4>Em Aberto</h4><p>R$ <?php echo number_format($totalPendingAmount, 2, ',', '.'); ?></p></div>
                 </div>
-                <div class="kpi-card">
-                    <div class="kpi-icon" style="background:#fee2e2; color:#b91c1c;"><i class="fas fa-file-signature"></i></div>
-                    <div class="kpi-info"><h4>Termos Pendentes</h4><p><?php echo count($pendingEvents); ?></p></div>
+                <div class="stat-card">
+                    <div class="stat-icon" style="background:#fee2e2; color:#b91c1c;"><i class="fas fa-file-signature"></i></div>
+                    <div class="stat-info"><h4>Termos Pendentes</h4><p><?php echo count($pendingEvents); ?></p></div>
                 </div>
             </div>
 
@@ -343,7 +355,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                     <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhuma mensalidade pendente no momento.</p>
                 <?php else: ?>
                     <div class="table-responsive">
-                        <table class="custom-table" style="width:100%;">
+                        <table class="dash-table">
                             <thead>
                                 <tr>
                                     <th>Aluno</th>
@@ -454,7 +466,48 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
         </div>
     </div>
 
+    <!-- PWA: Registro do Service Worker e Banner de Instalação -->
+    <div id="pwaInstallBanner" style="display:none; position:fixed; bottom:74px; left:12px; right:12px; max-width:420px; margin:0 auto; background:#ffffff; border:1px solid #bbf7d0; border-left:4px solid #27ae60; border-radius:12px; padding:12px 14px; box-shadow:0 8px 24px rgba(15,23,42,0.14); z-index:9998; align-items:center; justify-content:space-between; gap:10px;">
+        <div style="font-size:0.84rem; color:#1e293b; line-height:1.35;">
+            <strong style="display:block; color:#15803d;"><i class="fas fa-mobile-alt"></i> Instalar App do Responsável</strong>
+            <span id="pwaInstallText">Tenha acesso rápido direto da tela inicial.</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <button type="button" id="pwaInstallBtn" style="display:none; background:#27ae60; color:#fff; border:none; padding:7px 12px; border-radius:8px; font-size:0.8rem; font-weight:600; cursor:pointer;">Instalar</button>
+            <button type="button" onclick="dismissPwaBanner()" style="background:#f1f5f9; color:#475569; border:none; width:28px; height:28px; border-radius:8px; font-weight:700; cursor:pointer;" title="Fechar">&times;</button>
+        </div>
+    </div>
+
     <script>
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('./sw.js').catch(() => {});
+        });
+    }
+    let deferredPwaPrompt = null;
+    function dismissPwaBanner() {
+        const b = document.getElementById('pwaInstallBanner');
+        if (b) b.style.display = 'none';
+        localStorage.setItem('sge_pwa_guardian_dismissed', '1');
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPwaPrompt = e;
+        if (localStorage.getItem('sge_pwa_guardian_dismissed') === '1') return;
+        const b = document.getElementById('pwaInstallBanner');
+        const btn = document.getElementById('pwaInstallBtn');
+        if (b && btn) {
+            b.style.display = 'flex';
+            btn.style.display = 'inline-block';
+            btn.onclick = async () => {
+                if (!deferredPwaPrompt) return;
+                deferredPwaPrompt.prompt();
+                await deferredPwaPrompt.userChoice;
+                deferredPwaPrompt = null;
+                b.style.display = 'none';
+            };
+        }
+    });
     function maskCPF(input) {
         let v = (input.value || '').replace(/\D/g, '').slice(0, 11);
         v = v.replace(/(\d{3})(\d)/, '$1.$2');
