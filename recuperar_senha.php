@@ -30,7 +30,17 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $stmt->execute([':email' => $email]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if ($user) {
+        if (!$user) {
+            require_once 'includes/schema_upgrade.php';
+            require_once 'includes/guardian_helper.php';
+            ensureGuardianPortalSchema($pdo);
+            $prov = provisionAndSendGuardianReset($pdo, $email);
+            if (!empty($prov['found'])) {
+                $msg = '<div class="alert alert-success">Identificamos seu cadastro como responsável financeiro! Enviamos um link para você definir sua senha e acessar os dados dos seus filhos.</div>';
+            } else {
+                $msg = '<div class="alert alert-danger">E-mail não encontrado em nossa base de dados.</div>';
+            }
+        } elseif ($user) {
             try {
                 // 2. Gera Token
                 $token = bin2hex(random_bytes(32));

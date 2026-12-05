@@ -274,4 +274,38 @@ function ensurePlanningGovernanceSchema(PDO $pdo) {
         // Silencioso
     }
 }
+
+function ensureGuardianPortalSchema(PDO $pdo) {
+    try {
+        $uCols = $pdo->query("
+            SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users'
+              AND COLUMN_NAME = 'guardian_user_id'
+        ")->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('guardian_user_id', $uCols)) {
+            $pdo->exec("ALTER TABLE `users` ADD COLUMN `guardian_user_id` INT(11) DEFAULT NULL, ADD KEY `idx_users_guardian_uid` (`guardian_user_id`)");
+        }
+
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `course_change_requests` (
+                `id` int(11) NOT NULL AUTO_INCREMENT,
+                `student_id` int(11) NOT NULL,
+                `requested_by` int(11) DEFAULT NULL,
+                `current_course_id` int(11) NOT NULL,
+                `desired_course_id` int(11) NOT NULL,
+                `reason` text DEFAULT NULL,
+                `status` enum('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+                `admin_notes` varchar(255) DEFAULT NULL,
+                `reviewed_by` int(11) DEFAULT NULL,
+                `reviewed_at` datetime DEFAULT NULL,
+                `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+                PRIMARY KEY (`id`),
+                KEY `idx_ccr_student` (`student_id`),
+                KEY `idx_ccr_status` (`status`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
+    } catch (Exception $e) {
+        // Silencioso
+    }
+}
 ?>

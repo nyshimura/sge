@@ -53,7 +53,11 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
             </h2>
             
             <div class="user-info">
-                <?php if (isset($_SESSION['real_role']) && $_SESSION['real_role'] !== 'student'): ?>
+                <?php if (!empty($_SESSION['guardian_actor_id'])): ?>
+                    <a href="../guardian/act_as.php?exit=1" style="background: #15803d; color: #fff; padding: 6px 12px; border-radius: 6px; text-decoration: none; font-size: 0.8rem; font-weight: bold; margin-right: 12px; display: inline-flex; align-items: center; gap: 6px;">
+                        <i class="fas fa-users"></i> Voltar ao Painel do Responsável
+                    </a>
+                <?php elseif (isset($_SESSION['real_role']) && $_SESSION['real_role'] !== 'student'): ?>
                     <a href="../switch_role.php?role=<?php echo $_SESSION['real_role']; ?>" style="background: #e74c3c; color: #fff; padding: 5px 10px; border-radius: 4px; text-decoration: none; font-size: 0.8rem; font-weight: bold; margin-right: 15px;">
                         <i class="fas fa-undo"></i> Voltar ao Painel Principal
                     </a>
@@ -72,5 +76,12 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
             </div>
         </div>
         
+
+        <?php if (!empty($_SESSION['guardian_actor_id'])): ?>
+            <div style="background:#ecfdf5; border-bottom:1px solid #bbf7d0; color:#166534; padding:10px 24px; font-size:0.86rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <span><i class="fas fa-user-shield"></i> <strong>Modo Responsável:</strong> Gerenciando <strong><?php echo htmlspecialchars($_SESSION['user_name']); ?></strong></span>
+                <a href="../guardian/act_as.php?exit=1" style="color:#15803d; font-weight:700; text-decoration:none;"><i class="fas fa-exchange-alt"></i> Trocar de Filho / Voltar</a>
+            </div>
+        <?php endif; ?>
 
         <div class="content-wrapper">

@@ -20,10 +20,34 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_pix' && isset($_GET['pid'
 // --- FIM DA LÓGICA AJAX ---
 
 include '../includes/student_header.php';
+require_once '../includes/schema_upgrade.php';
+ensureGuardianPortalSchema($pdo);
 
 // Recebe o ID do CURSO
 $courseId = isset($_GET['cid']) ? (int)$_GET['cid'] : 0;
 $studentId = $_SESSION['user_id'];
+$changeReqFeedback = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'request_course_change' && $courseId > 0) {
+    if (!verifyCsrfToken()) {
+        $changeReqFeedback = '<div class="card-box" style="background:#fef2f2; color:#991b1b; border-color:#fecaca; padding:12px; margin-bottom:14px;">Token de segurança inválido.</div>';
+    } else {
+        $desiredCid = (int)($_POST['desired_course_id'] ?? 0);
+        $reasonTxt = trim($_POST['reason'] ?? '');
+        if ($desiredCid > 0 && $desiredCid !== $courseId) {
+            $chkDup = $pdo->prepare("SELECT id FROM course_change_requests WHERE student_id = ? AND current_course_id = ? AND status = 'pending' LIMIT 1");
+            $chkDup->execute([$studentId, $courseId]);
+            if ($chkDup->fetchColumn()) {
+                $changeReqFeedback = '<div class="card-box" style="background:#fef3c7; color:#92400e; border-color:#fde68a; padding:12px; margin-bottom:14px;">Já existe uma solicitação de mudança de turma em análise para este curso.</div>';
+            } else {
+                $requestedBy = !empty($_SESSION['guardian_actor_id']) ? (int)$_SESSION['guardian_actor_id'] : $studentId;
+                $insReq = $pdo->prepare("INSERT INTO course_change_requests (student_id, requested_by, current_course_id, desired_course_id, reason, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', NOW())");
+                $insReq->execute([$studentId, $requestedBy, $courseId, $desiredCid, $reasonTxt]);
+                $changeReqFeedback = '<div class="card-box" style="background:#ecfdf5; color:#166534; border-color:#bbf7d0; padding:12px; margin-bottom:14px;"><strong>Solicitação enviada!</strong> A coordenação irá analisar seu pedido de mudança de turma.</div>';
+            }
+        }
+    }
+}
 
 if (!$courseId) {
     echo "<div class='card-box'>Curso não especificado.</div>";
@@ -144,6 +168,22 @@ if ($totalClasses > 0) {
 
 <a href="my_courses.php" class="btn-back-top"><i class="fas fa-arrow-left"></i> Voltar</a>
 
+<?php echo $changeReqFeedback; ?>
+
+<?php
+$pendingChangeReq = null;
+$otherOpenCourses = [];
+if (in_array($enroll['enrollStatus'], ['Aprovada', 'Pendente'], true)) {
+    $stPcr = $pdo->prepare("SELECT r.*, c.name AS desired_name FROM course_change_requests r JOIN courses c ON c.id = r.desired_course_id WHERE r.student_id = ? AND r.current_course_id = ? AND r.status = 'pending' LIMIT 1");
+    $stPcr->execute([$studentId, $courseId]);
+    $pendingChangeReq = $stPcr->fetch(PDO::FETCH_ASSOC);
+
+    $stOc = $pdo->prepare("SELECT id, name FROM courses WHERE status = 'Aberto' AND id <> ? ORDER BY name ASC");
+    $stOc->execute([$courseId]);
+    $otherOpenCourses = $stOc->fetchAll(PDO::FETCH_ASSOC);
+}
+?>
+
 <div class="card-box course-header-card">
     <div class="ch-thumb">
         <?php if($enroll['thumbnail']): ?>
@@ -164,6 +204,15 @@ if ($totalClasses > 0) {
                 if($enroll['enrollStatus'] == 'Concluido') $badgeColor = '#3498db';
             ?>
             <span class="status-badge" style="background:<?php echo $badgeColor; ?>;"><?php echo ucfirst($enroll['enrollStatus']); ?></span>
+            <?php if ($pendingChangeReq): ?>
+                <span style="background:#fef3c7; color:#92400e; padding:4px 10px; border-radius:999px; font-size:0.78rem; font-weight:700;">
+                    <i class="fas fa-exchange-alt"></i> Mudança solicitada: <?php echo htmlspecialchars($pendingChangeReq['desired_name']); ?>
+                </span>
+            <?php elseif (!empty($otherOpenCourses)): ?>
+                <button type="button" onclick="document.getElementById('changeCourseModal').style.display='flex'" style="background:#f0fdf4; color:#15803d; border:1px solid #bbf7d0; padding:5px 11px; border-radius:999px; font-size:0.78rem; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
+                    <i class="fas fa-exchange-alt"></i> Solicitar Mudança de Turma
+                </button>
+            <?php endif; ?>
         </div>
     </div>
     
@@ -522,7 +571,40 @@ function copyPixKey() {
 window.onclick = function(e) {
     if (e.target == document.getElementById('pixModal')) closePix();
     if (e.target == document.getElementById('historyModal')) closeHistory();
+    if (e.target == document.getElementById('changeCourseModal')) document.getElementById('changeCourseModal').style.display = 'none';
 }
 </script>
+
+<?php if (!empty($otherOpenCourses) && !$pendingChangeReq): ?>
+<div id="changeCourseModal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center; padding:16px;">
+    <div class="card-box" style="max-width:440px; width:100%; margin:0; padding:24px;">
+        <h3 style="margin:0 0 8px 0; color:#0f172a;"><i class="fas fa-exchange-alt" style="color:var(--primary-color);"></i> Solicitar Mudança de Turma</h3>
+        <p style="margin:0 0 14px 0; font-size:0.85rem; color:#475569;">
+            Curso atual: <strong><?php echo htmlspecialchars($enroll['name']); ?></strong>
+        </p>
+        <form method="POST">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="request_course_change">
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.82rem; font-weight:700; margin-bottom:4px;">Turma / Curso desejado *</label>
+                <select name="desired_course_id" required style="width:100%; padding:9px 10px; border:1px solid #cbd5e1; border-radius:8px;">
+                    <option value="">-- Selecione --</option>
+                    <?php foreach ($otherOpenCourses as $oc): ?>
+                        <option value="<?php echo (int)$oc['id']; ?>"><?php echo htmlspecialchars($oc['name']); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.82rem; font-weight:700; margin-bottom:4px;">Motivo (opcional)</label>
+                <textarea name="reason" rows="3" placeholder="Ex: Conflito de horário escolar..." style="width:100%; padding:9px 10px; border:1px solid #cbd5e1; border-radius:8px; box-sizing:border-box; font-family:inherit;"></textarea>
+            </div>
+            <div style="display:flex; gap:10px;">
+                <button type="button" onclick="document.getElementById('changeCourseModal').style.display='none'" style="flex:1; padding:10px; border:none; border-radius:8px; background:#e2e8f0; cursor:pointer; font-weight:600;">Cancelar</button>
+                <button type="submit" style="flex:1; padding:10px; border:none; border-radius:8px; background:var(--primary-color); color:#fff; cursor:pointer; font-weight:700;">Enviar Solicitação</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php include '../includes/student_footer.php'; ?>

@@ -1,0 +1,467 @@
+<?php
+// guardian/index.php
+session_start();
+require_once '../config/database.php';
+require_once '../includes/functions.php';
+require_once '../includes/schema_upgrade.php';
+require_once '../includes/guardian_helper.php';
+
+checkLogin();
+ensureGuardianPortalSchema($pdo);
+
+// Se estava atuando como filho e abriu guardian/index.php direto, restaura sessão do responsável
+if (!empty($_SESSION['guardian_actor_id'])) {
+    $_SESSION['user_id'] = (int)$_SESSION['guardian_actor_id'];
+    $_SESSION['user_name'] = $_SESSION['guardian_actor_name'] ?? $_SESSION['user_name'];
+    $_SESSION['user_role'] = $_SESSION['guardian_actor_role'] ?? 'guardian';
+    $_SESSION['user_pic'] = $_SESSION['guardian_actor_pic'] ?? '';
+    unset($_SESSION['guardian_actor_id'], $_SESSION['guardian_actor_name'], $_SESSION['guardian_actor_role'], $_SESSION['guardian_actor_pic']);
+}
+
+$guardianId = (int)$_SESSION['user_id'];
+$stMe = $pdo->prepare("SELECT * FROM users WHERE id = ? LIMIT 1");
+$stMe->execute([$guardianId]);
+$me = $stMe->fetch(PDO::FETCH_ASSOC);
+if (!$me) {
+    header("Location: ../login.php");
+    exit;
+}
+
+$gFullName = trim(($me['firstName'] ?? '') . ' ' . ($me['lastName'] ?? ''));
+$gEmail = trim((string)($me['email'] ?? ''));
+$gCpf = trim((string)($me['cpf'] ?? ''));
+$gPhone = trim((string)($me['phone'] ?? ''));
+
+// Vincula automaticamente quaisquer novos filhos com o mesmo e-mail/CPF do responsável
+linkChildrenToGuardian($pdo, $guardianId, $gEmail, $gCpf);
+
+$feedback = '';
+
+// --- AÇÕES POST ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    if (!verifyCsrfToken()) {
+        $feedback = '<div class="g-alert g-alert-err">Token de segurança inválido.</div>';
+    } else {
+        $action = $_POST['action'];
+
+        // 1. Cadastrar Novo Filho(a)
+        if ($action === 'create_child') {
+            $cFirst = trim($_POST['firstName'] ?? '');
+            $cLast  = trim($_POST['lastName'] ?? '');
+            $cBirth = $_POST['birthDate'] ?? '';
+            $cEmail = trim($_POST['email'] ?? '');
+            $cPass  = trim($_POST['password'] ?? '');
+            $cCpf   = trim($_POST['cpf'] ?? '');
+
+            if ($cFirst === '' || $cLast === '' || $cBirth === '' || $cEmail === '' || strlen($cPass) < 6) {
+                $feedback = '<div class="g-alert g-alert-err">Preencha nome, sobrenome, data de nascimento, e-mail e senha (mínimo 6 caracteres).</div>';
+            } elseif (!empty($cCpf) && !isValidCPF($cCpf)) {
+                $feedback = '<div class="g-alert g-alert-err">O CPF informado para o aluno é inválido.</div>';
+            } else {
+                $chk = $pdo->prepare("SELECT id FROM users WHERE email = ? LIMIT 1");
+                $chk->execute([$cEmail]);
+                if ($chk->fetchColumn()) {
+                    $feedback = '<div class="g-alert g-alert-err">Já existe um cadastro com este e-mail. Use a opção "Vincular Filho Existente".</div>';
+                } else {
+                    $dob = new DateTime($cBirth);
+                    $age = (new DateTime())->diff($dob)->y;
+                    $hash = password_hash($cPass, PASSWORD_DEFAULT);
+                    $cCpfFmt = !empty($cCpf) ? formatCPF($cCpf) : null;
+
+                    $ins = $pdo->prepare("
+                        INSERT INTO users (firstName, lastName, email, cpf, password_hash, birthDate, age, role, guardianName, guardianCPF, guardianEmail, guardianPhone, guardian_user_id, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'student', ?, ?, ?, ?, ?, NOW())
+                    ");
+                    $ins->execute([
+                        $cFirst, $cLast, $cEmail, $cCpfFmt, $hash, $cBirth, $age,
+                        $gFullName, $gCpf !== '' ? $gCpf : null, $gEmail, $gPhone !== '' ? $gPhone : null, $guardianId
+                    ]);
+                    $feedback = '<div class="g-alert g-alert-ok"><strong>Filho(a) cadastrado(a) com sucesso!</strong> Já vinculado ao seu painel.</div>';
+                }
+            }
+        }
+        // 2. Vincular Filho Existente por e-mail
+        elseif ($action === 'link_existing_child') {
+            $childEmail = trim($_POST['child_email'] ?? '');
+            if ($childEmail === '') {
+                $feedback = '<div class="g-alert g-alert-err">Informe o e-mail do aluno.</div>';
+            } else {
+                $stC = $pdo->prepare("SELECT id, firstName, guardianEmail, guardianCPF FROM users WHERE role = 'student' AND LOWER(TRIM(email)) = LOWER(?) LIMIT 1");
+                $stC->execute([$childEmail]);
+                $found = $stC->fetch(PDO::FETCH_ASSOC);
+                if (!$found) {
+                    $feedback = '<div class="g-alert g-alert-err">Nenhum aluno encontrado com esse e-mail.</div>';
+                } else {
+                    $pdo->prepare("
+                        UPDATE users
+                        SET guardian_user_id = ?,
+                            guardianEmail = COALESCE(NULLIF(guardianEmail, ''), ?),
+                            guardianCPF = COALESCE(NULLIF(guardianCPF, ''), ?),
+                            guardianName = COALESCE(NULLIF(guardianName, ''), ?)
+                        WHERE id = ?
+                    ")->execute([$guardianId, $gEmail, $gCpf !== '' ? $gCpf : null, $gFullName, (int)$found['id']]);
+                    $feedback = '<div class="g-alert g-alert-ok"><strong>' . htmlspecialchars($found['firstName']) . '</strong> vinculado(a) ao seu painel!</div>';
+                }
+            }
+        }
+    }
+}
+
+$children = getGuardianChildren($pdo, $guardianId, $gEmail, $gCpf);
+$childIds = array_map(fn($c) => (int)$c['id'], $children);
+
+// Carrega estatísticas consolidadas dos filhos
+$enrollmentsByChild = [];
+$pendingPayments = [];
+$pendingEvents = [];
+$changeRequests = [];
+$totalPendingAmount = 0.0;
+$totalActiveCourses = 0;
+
+if (!empty($childIds)) {
+    $ph = implode(',', array_fill(0, count($childIds), '?'));
+
+    $stEn = $pdo->prepare("
+        SELECT e.studentId, e.courseId, e.status, c.name AS course_name
+        FROM enrollments e
+        JOIN courses c ON c.id = e.courseId
+        WHERE e.studentId IN ($ph) AND e.status IN ('Aprovada', 'Pendente')
+        ORDER BY c.name ASC
+    ");
+    $stEn->execute($childIds);
+    foreach ($stEn->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $sid = (int)$row['studentId'];
+        if (!isset($enrollmentsByChild[$sid])) $enrollmentsByChild[$sid] = [];
+        $enrollmentsByChild[$sid][] = $row;
+        if ($row['status'] === 'Aprovada') $totalActiveCourses++;
+    }
+
+    $stPay = $pdo->prepare("
+        SELECT p.*, u.firstName, u.lastName, c.name AS course_name
+        FROM payments p
+        JOIN users u ON u.id = p.studentId
+        JOIN courses c ON c.id = p.courseId
+        WHERE p.studentId IN ($ph) AND p.status IN ('Pendente', 'Atrasado')
+        ORDER BY p.dueDate ASC
+    ");
+    $stPay->execute($childIds);
+    $pendingPayments = $stPay->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($pendingPayments as $pp) {
+        $totalPendingAmount += (float)$pp['amount'];
+    }
+
+    try {
+        $stEvt = $pdo->prepare("
+            SELECT t.id AS term_id, t.title, t.courseId, c.name AS course_name, e.studentId, u.firstName, u.lastName
+            FROM event_terms t
+            JOIN courses c ON c.id = t.courseId
+            JOIN enrollments e ON e.courseId = t.courseId AND e.status = 'Aprovada'
+            JOIN users u ON u.id = e.studentId
+            LEFT JOIN event_term_responses r ON r.term_id = t.id AND r.studentId = e.studentId
+            WHERE e.studentId IN ($ph) AND t.status = 'active' AND (r.id IS NULL OR r.status = 'pending')
+            ORDER BY t.created_at DESC
+        ");
+        $stEvt->execute($childIds);
+        $pendingEvents = $stEvt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {}
+
+    $stCcr = $pdo->prepare("
+        SELECT r.*, u.firstName, u.lastName, c1.name AS current_course, c2.name AS desired_course
+        FROM course_change_requests r
+        JOIN users u ON u.id = r.student_id
+        JOIN courses c1 ON c1.id = r.current_course_id
+        JOIN courses c2 ON c2.id = r.desired_course_id
+        WHERE r.student_id IN ($ph)
+        ORDER BY r.created_at DESC
+        LIMIT 15
+    ");
+    $stCcr->execute($childIds);
+    $changeRequests = $stCcr->fetchAll(PDO::FETCH_ASSOC);
+}
+
+$schoolName = 'Portal do Responsável';
+$schoolLogo = '';
+try {
+    $sp = $pdo->query("SELECT name, profilePicture FROM school_profile WHERE id = 1 LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    if ($sp) {
+        $schoolName = $sp['name'] ?: $schoolName;
+        $schoolLogo = $sp['profilePicture'] ?? '';
+    }
+} catch (Exception $e) {}
+
+$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($gFullName) . "&background=27ae60&color=fff";
+?>
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Responsável - <?php echo htmlspecialchars($schoolName); ?></title>
+    <link rel="stylesheet" href="../assets/css/student.css?v=2.0">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        .g-alert { padding: 13px 16px; border-radius: 10px; margin-bottom: 16px; font-size: 0.9rem; font-weight: 600; }
+        .g-alert-ok { background: #ecfdf5; color: #166534; border: 1px solid #bbf7d0; }
+        .g-alert-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+        .g-children-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; margin-bottom: 24px; }
+        .g-child-card {
+            background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 18px;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04); display: flex; flex-direction: column; gap: 12px;
+        }
+        .g-btn {
+            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+            padding: 9px 14px; border-radius: 8px; font-weight: 700; font-size: 0.84rem;
+            text-decoration: none; cursor: pointer; border: none;
+        }
+        .g-btn-primary { background: #27ae60; color: #fff; }
+        .g-btn-primary:hover { background: #219150; }
+        .g-btn-outline { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+        .g-modal-overlay {
+            display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55);
+            z-index: 9999; align-items: center; justify-content: center; padding: 16px;
+        }
+        .g-modal-card { background: #fff; border-radius: 14px; max-width: 460px; width: 100%; padding: 24px; box-shadow: 0 20px 45px rgba(0,0,0,0.2); }
+        .g-field { margin-bottom: 12px; }
+        .g-field label { display: block; font-size: 0.82rem; font-weight: 700; color: #334155; margin-bottom: 4px; }
+        .g-field input { width: 100%; padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.9rem; }
+    </style>
+</head>
+<body>
+    <div class="sidebar">
+        <div class="sidebar-header">
+            <?php if (!empty($schoolLogo)): ?>
+                <img src="<?php echo $schoolLogo; ?>" alt="Logo" style="width:40px;height:40px;border-radius:50%;object-fit:cover;margin-right:10px;background:#fff;">
+            <?php else: ?>
+                <i class="fas fa-user-shield"></i>
+            <?php endif; ?>
+            <span style="font-size:1rem;font-weight:700;"><?php echo htmlspecialchars($schoolName); ?></span>
+        </div>
+        <ul class="sidebar-menu">
+            <li><a href="index.php" class="active"><i class="fas fa-users"></i> <span>Meus Filhos</span></a></li>
+            <?php if (($me['role'] ?? '') === 'student'): ?>
+                <li><a href="../student/index.php"><i class="fas fa-graduation-cap"></i> <span>Meu Painel Aluno</span></a></li>
+            <?php endif; ?>
+            <li><a href="../edit_profile.php"><i class="fas fa-user-cog"></i> <span>Meu Perfil</span></a></li>
+            <li class="mobile-logout"><a href="../logout.php"><i class="fas fa-sign-out-alt"></i> <span>Sair</span></a></li>
+        </ul>
+    </div>
+
+    <div class="main-content">
+        <div class="top-bar" style="display:flex; justify-content:space-between; align-items:center;">
+            <h2 style="margin:0; font-size:1.1rem; font-weight:600; color:#333;">Portal do Responsável</h2>
+            <div class="user-info">
+                <span class="header-user-name">Olá, <strong><?php echo htmlspecialchars(explode(' ', $gFullName)[0]); ?></strong></span>
+                <img src="<?php echo $userPic; ?>" alt="Perfil" class="header-avatar">
+                <a href="../logout.php" class="header-logout" title="Sair"><i class="fas fa-sign-out-alt"></i></a>
+            </div>
+        </div>
+
+        <div class="content-wrapper">
+            <?php echo $feedback; ?>
+
+            <!-- KPIs -->
+            <div class="kpi-grid" style="margin-bottom:22px;">
+                <div class="kpi-card">
+                    <div class="kpi-icon" style="background:#dcfce7; color:#15803d;"><i class="fas fa-child"></i></div>
+                    <div class="kpi-info"><h4>Filhos Vinculados</h4><p><?php echo count($children); ?></p></div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon" style="background:#e0f2fe; color:#0369a1;"><i class="fas fa-book-open"></i></div>
+                    <div class="kpi-info"><h4>Cursos Ativos</h4><p><?php echo $totalActiveCourses; ?></p></div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon" style="background:#fef3c7; color:#b45309;"><i class="fas fa-wallet"></i></div>
+                    <div class="kpi-info"><h4>Em Aberto</h4><p>R$ <?php echo number_format($totalPendingAmount, 2, ',', '.'); ?></p></div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-icon" style="background:#fee2e2; color:#b91c1c;"><i class="fas fa-file-signature"></i></div>
+                    <div class="kpi-info"><h4>Termos Pendentes</h4><p><?php echo count($pendingEvents); ?></p></div>
+                </div>
+            </div>
+
+            <!-- Cabeçalho Meus Filhos + Botões -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+                <h3 style="margin:0; color:#0f172a;"><i class="fas fa-users" style="color:#27ae60;"></i> Meus Filhos</h3>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="g-btn g-btn-outline" onclick="document.getElementById('linkChildModal').style.display='flex'">
+                        <i class="fas fa-link"></i> Vincular Filho Existente
+                    </button>
+                    <button type="button" class="g-btn g-btn-primary" onclick="document.getElementById('createChildModal').style.display='flex'">
+                        <i class="fas fa-user-plus"></i> Cadastrar Filho(a)
+                    </button>
+                </div>
+            </div>
+
+            <?php if (empty($children)): ?>
+                <div class="card-box" style="text-align:center; padding:38px; color:#64748b;">
+                    <i class="fas fa-child fa-3x" style="opacity:0.25; margin-bottom:10px;"></i>
+                    <p style="margin:0 0 12px 0;">Nenhum filho vinculado ainda. Cadastre um novo aluno ou vincule um existente pelo e-mail.</p>
+                </div>
+            <?php else: ?>
+                <div class="g-children-grid">
+                    <?php foreach ($children as $ch):
+                        $cid = (int)$ch['id'];
+                        $chCourses = $enrollmentsByChild[$cid] ?? [];
+                        $chPic = !empty($ch['profilePicture']) ? $ch['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($ch['firstName'] . ' ' . $ch['lastName']) . "&background=27ae60&color=fff";
+                    ?>
+                        <div class="g-child-card">
+                            <div style="display:flex; align-items:center; gap:12px;">
+                                <img src="<?php echo $chPic; ?>" alt="" style="width:48px; height:48px; border-radius:50%; object-fit:cover;">
+                                <div>
+                                    <div style="font-weight:700; font-size:1.02rem; color:#0f172a;"><?php echo htmlspecialchars(trim($ch['firstName'] . ' ' . $ch['lastName'])); ?></div>
+                                    <div style="font-size:0.8rem; color:#64748b;"><?php echo htmlspecialchars($ch['email']); ?></div>
+                                </div>
+                            </div>
+                            <div style="font-size:0.84rem; color:#334155;">
+                                <?php if (empty($chCourses)): ?>
+                                    <span style="color:#64748b;">Nenhuma matrícula ativa ainda.</span>
+                                <?php else: ?>
+                                    <?php foreach ($chCourses as $cc): ?>
+                                        <span style="display:inline-block; background:#ecfdf5; color:#15803d; border:1px solid #bbf7d0; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:700; margin:2px 4px 2px 0;">
+                                            <?php echo htmlspecialchars($cc['course_name']); ?>
+                                        </span>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
+                            </div>
+                            <div style="display:flex; gap:8px; margin-top:auto; flex-wrap:wrap;">
+                                <a href="act_as.php?child_id=<?php echo $cid; ?>" class="g-btn g-btn-primary" style="flex:1;">
+                                    <i class="fas fa-sign-in-alt"></i> Gerenciar / Financeiro
+                                </a>
+                                <a href="act_as.php?child_id=<?php echo $cid; ?>&to=catalog" class="g-btn g-btn-outline" style="flex:1;">
+                                    <i class="fas fa-plus"></i> Matricular
+                                </a>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+
+            <!-- Mensalidades Pendentes Consolidadas -->
+            <div class="card-box" style="margin-bottom:20px;">
+                <h4 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-barcode" style="color:#27ae60;"></i> Mensalidades em Aberto dos Filhos</h4>
+                <?php if (empty($pendingPayments)): ?>
+                    <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhuma mensalidade pendente no momento.</p>
+                <?php else: ?>
+                    <div class="table-responsive">
+                        <table class="custom-table" style="width:100%;">
+                            <thead>
+                                <tr>
+                                    <th>Aluno</th>
+                                    <th>Curso</th>
+                                    <th>Vencimento</th>
+                                    <th>Valor</th>
+                                    <th style="text-align:right;">Pagar</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($pendingPayments as $pp): ?>
+                                    <tr>
+                                        <td><strong><?php echo htmlspecialchars(trim($pp['firstName'] . ' ' . $pp['lastName'])); ?></strong></td>
+                                        <td><?php echo htmlspecialchars($pp['course_name']); ?></td>
+                                        <td><?php echo date('d/m/Y', strtotime($pp['dueDate'])); ?></td>
+                                        <td><strong>R$ <?php echo number_format((float)$pp['amount'], 2, ',', '.'); ?></strong></td>
+                                        <td style="text-align:right;">
+                                            <a href="act_as.php?child_id=<?php echo (int)$pp['studentId']; ?>&to=course&cid=<?php echo (int)$pp['courseId']; ?>" class="g-btn g-btn-primary" style="padding:6px 12px; font-size:0.78rem;">
+                                                <i class="fas fa-qrcode"></i> Gerar PIX
+                                            </a>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+
+            <?php if (!empty($pendingEvents)): ?>
+                <div class="card-box" style="margin-bottom:20px; border-left:4px solid #f59e0b;">
+                    <h4 style="margin:0 0 10px 0; color:#92400e;"><i class="fas fa-file-signature"></i> Termos de Eventos Pendentes</h4>
+                    <?php foreach ($pendingEvents as $pe): ?>
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap;">
+                            <div>
+                                <strong><?php echo htmlspecialchars($pe['firstName']); ?></strong> — <?php echo htmlspecialchars($pe['title']); ?>
+                                <span style="font-size:0.8rem; color:#64748b;">(<?php echo htmlspecialchars($pe['course_name']); ?>)</span>
+                            </div>
+                            <a href="act_as.php?child_id=<?php echo (int)$pe['studentId']; ?>&to=course&cid=<?php echo (int)$pe['courseId']; ?>" class="g-btn g-btn-outline" style="padding:6px 12px; font-size:0.78rem;">
+                                Responder Termo
+                            </a>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+
+            <?php if (!empty($changeRequests)): ?>
+                <div class="card-box">
+                    <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-exchange-alt" style="color:#27ae60;"></i> Solicitações de Mudança de Turma</h4>
+                    <?php foreach ($changeRequests as $cr):
+                        $stColor = $cr['status'] === 'approved' ? '#15803d' : ($cr['status'] === 'rejected' ? '#b91c1c' : '#b45309');
+                        $stText  = $cr['status'] === 'approved' ? 'Aprovada' : ($cr['status'] === 'rejected' ? 'Recusada' : 'Em análise');
+                    ?>
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap; font-size:0.86rem;">
+                            <div>
+                                <strong><?php echo htmlspecialchars($cr['firstName']); ?>:</strong>
+                                <?php echo htmlspecialchars($cr['current_course']); ?> → <strong><?php echo htmlspecialchars($cr['desired_course']); ?></strong>
+                            </div>
+                            <span style="font-weight:700; color:<?php echo $stColor; ?>;"><?php echo $stText; ?></span>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Modal Cadastrar Filho -->
+    <div id="createChildModal" class="g-modal-overlay">
+        <div class="g-modal-card">
+            <h3 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-user-plus" style="color:#27ae60;"></i> Cadastrar Filho(a)</h3>
+            <form method="POST">
+                <?php echo csrfField(); ?>
+                <input type="hidden" name="action" value="create_child">
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                    <div class="g-field"><label>Nome *</label><input type="text" name="firstName" required></div>
+                    <div class="g-field"><label>Sobrenome *</label><input type="text" name="lastName" required></div>
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                    <div class="g-field"><label>Nascimento *</label><input type="date" name="birthDate" required></div>
+                    <div class="g-field"><label>CPF (opcional)</label><input type="text" name="cpf" maxlength="14" placeholder="000.000.000-00" oninput="maskCPF(this)"></div>
+                </div>
+                <div class="g-field"><label>E-mail do Aluno *</label><input type="email" name="email" required placeholder="aluno@email.com"></div>
+                <div class="g-field"><label>Senha de Acesso (mín. 6) *</label><input type="password" name="password" minlength="6" required></div>
+                <div style="display:flex; gap:10px; margin-top:14px;">
+                    <button type="button" onclick="document.getElementById('createChildModal').style.display='none'" class="g-btn" style="flex:1; background:#e2e8f0; color:#334155;">Cancelar</button>
+                    <button type="submit" class="g-btn g-btn-primary" style="flex:1;">Cadastrar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal Vincular Filho Existente -->
+    <div id="linkChildModal" class="g-modal-overlay">
+        <div class="g-modal-card">
+            <h3 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-link" style="color:#27ae60;"></i> Vincular Filho Existente</h3>
+            <form method="POST">
+                <?php echo csrfField(); ?>
+                <input type="hidden" name="action" value="link_existing_child">
+                <div class="g-field">
+                    <label>E-mail cadastrado do aluno *</label>
+                    <input type="email" name="child_email" required placeholder="email@aluno.com">
+                </div>
+                <div style="display:flex; gap:10px; margin-top:14px;">
+                    <button type="button" onclick="document.getElementById('linkChildModal').style.display='none'" class="g-btn" style="flex:1; background:#e2e8f0; color:#334155;">Cancelar</button>
+                    <button type="submit" class="g-btn g-btn-primary" style="flex:1;">Vincular</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+    function maskCPF(input) {
+        let v = (input.value || '').replace(/\D/g, '').slice(0, 11);
+        v = v.replace(/(\d{3})(\d)/, '$1.$2');
+        v = v.replace(/(\d{3})(\d)/, '$1.$2');
+        v = v.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
+        input.value = v;
+    }
+    </script>
+</body>
+</html>

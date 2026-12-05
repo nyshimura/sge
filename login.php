@@ -2,6 +2,10 @@
 // login.php
 session_start();
 require_once 'config/database.php';
+require_once 'includes/functions.php';
+require_once 'includes/schema_upgrade.php';
+require_once 'includes/guardian_helper.php';
+ensureGuardianPortalSchema($pdo);
 
 // --- 1. BUSCAR DADOS DA ESCOLA ---
 $schoolName = 'Acesso ao Sistema';
@@ -30,13 +34,17 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
     // >>>>> AÇÃO DE CADASTRO <<<<<
     if ($action == 'register') {
+        $accountType = ($_POST['account_type'] ?? 'student') === 'guardian' ? 'guardian' : 'student';
         $firstName = trim($_POST['firstName']);
         $lastName = trim($_POST['lastName']);
         $email = trim($_POST['email']);
         $password = trim($_POST['password']);
-        $birthDate = $_POST['birthDate']; // Novo Campo
-        
-        if (!empty($firstName) && !empty($lastName) && !empty($email) && !empty($password) && !empty($birthDate)) {
+        $birthDate = $_POST['birthDate'] ?? '';
+        $guardianRegCpf = trim($_POST['reg_cpf'] ?? '');
+
+        if ($accountType === 'guardian' && !isValidCPF($guardianRegCpf)) {
+            $msg = '<div class="alert-error">Informe um CPF válido (11 dígitos) para cadastro como responsável.</div>';
+        } elseif (!empty($firstName) && !empty($lastName) && !empty($email) && !empty($password) && ($accountType === 'guardian' || !empty($birthDate))) {
             try {
                 // 1. Verifica duplicidade
                 $stmtCheck = $pdo->prepare("SELECT id FROM users WHERE email = :email");
@@ -55,32 +63,44 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     }
 
                     // 3. Calcula Idade (Importante para lógica de menor de idade)
-                    $age = 0;
+                    $age = ($accountType === 'guardian') ? 30 : 0;
                     if (!empty($birthDate)) {
                         $dob = new DateTime($birthDate);
                         $now = new DateTime();
                         $age = $now->diff($dob)->y;
+                    } else {
+                        $birthDate = null;
                     }
 
                     // 4. Hash e Insert
                     $hash = password_hash($password, PASSWORD_DEFAULT);
+                    $roleToSave = ($accountType === 'guardian') ? 'guardian' : 'student';
+                    $cpfToSave = ($accountType === 'guardian') ? formatCPF($guardianRegCpf) : null;
 
-                    // Adicionado birthDate e age no INSERT
-                    $sqlInsert = "INSERT INTO users (firstName, lastName, email, password_hash, birthDate, age, role, profilePicture, created_at) 
-                                  VALUES (:fn, :ln, :em, :pass, :bd, :age, 'student', :pic, NOW())";
+                    $sqlInsert = "INSERT INTO users (firstName, lastName, email, cpf, password_hash, birthDate, age, role, profilePicture, created_at) 
+                                  VALUES (:fn, :ln, :em, :cpf, :pass, :bd, :age, :rl, :pic, NOW())";
                     
                     $stmt = $pdo->prepare($sqlInsert);
                     $stmt->execute([
                         ':fn' => $firstName,
                         ':ln' => $lastName,
                         ':em' => $email,
+                        ':cpf' => $cpfToSave,
                         ':pass' => $hash,
                         ':bd' => $birthDate,
                         ':age' => $age,
+                        ':rl' => $roleToSave,
                         ':pic' => $base64Image
                     ]);
 
-                    $msg = '<div class="alert-success">Conta criada com sucesso! Faça login.</div>';
+                    if ($roleToSave === 'guardian') {
+                        $newGuardianId = (int)$pdo->lastInsertId();
+                        $linkedCnt = linkChildrenToGuardian($pdo, $newGuardianId, $email, (string)$cpfToSave);
+                        $extra = $linkedCnt > 0 ? " ($linkedCnt filho(s) vinculado(s) automaticamente!)" : "";
+                        $msg = '<div class="alert-success">Conta de responsável criada com sucesso!' . $extra . ' Faça login.</div>';
+                    } else {
+                        $msg = '<div class="alert-success">Conta criada com sucesso! Faça login.</div>';
+                    }
                 }
             } catch (PDOException $e) {
                 $msg = '<div class="alert-error">Erro ao cadastrar: ' . $e->getMessage() . '</div>';
@@ -102,13 +122,22 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 $stmt->execute([':email' => $email]);
                 $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-                if ($user && password_verify($password, $user['password_hash'])) {
+                if ($user && !empty($user['password_hash']) && password_verify($password, $user['password_hash'])) {
                     $_SESSION['user_id'] = $user['id'];
                     $_SESSION['user_name'] = $user['firstName'] . ' ' . $user['lastName'];
                     $_SESSION['user_role'] = trim($user['role']); 
                     $_SESSION['real_role'] = trim($user['role']); // Guarda o papel original
                     $_SESSION['user_pic']  = $user['profilePicture'];
                     redirectUser($user['role']);
+                } elseif (!$user) {
+                    $prov = provisionAndSendGuardianReset($pdo, $email);
+                    if (!empty($prov['found'])) {
+                        $msg = '<div class="alert-success">Identificamos seu cadastro como responsável financeiro! Enviamos um link para o seu e-mail para você definir sua senha e acessar os dados dos seus filhos.</div>';
+                    } else {
+                        $msg = '<div class="alert-error">E-mail ou senha incorretos.</div>';
+                    }
+                } elseif (empty($user['password_hash'])) {
+                    $msg = '<div class="alert-error">Sua senha ainda não foi definida. Clique em <strong>Esqueceu a senha?</strong> abaixo para receber o link de definição.</div>';
                 } else {
                     $msg = '<div class="alert-error">E-mail ou senha incorretos.</div>';
                 }
@@ -124,6 +153,7 @@ function redirectUser($role) {
     switch ($role) {
         case 'admin': case 'superadmin': header("Location: admin/index.php"); break;
         case 'teacher': header("Location: teacher/index.php"); break;
+        case 'guardian': header("Location: guardian/index.php"); break;
         default: header("Location: student/index.php"); break;
     }
     exit;
@@ -234,9 +264,15 @@ function redirectUser($role) {
         </div>
 
         <div id="register-form" class="form-container">
-            <p style="color: #7f8c8d; margin-bottom: 20px; font-size: 0.9rem;">Criar Nova Conta</p>
+            <p style="color: #7f8c8d; margin-bottom: 12px; font-size: 0.9rem;">Criar Nova Conta</p>
             <form method="POST" action="">
                 <input type="hidden" name="action" value="register">
+                <input type="hidden" name="account_type" id="regAccountType" value="student">
+
+                <div style="display:flex; gap:8px; margin-bottom:14px;">
+                    <button type="button" id="btnTypeStudent" onclick="setRegAccountType('student')" style="flex:1; padding:8px; border-radius:6px; border:2px solid #27ae60; background:#ecfdf5; color:#15803d; font-weight:700; cursor:pointer;">Sou Aluno</button>
+                    <button type="button" id="btnTypeGuardian" onclick="setRegAccountType('guardian')" style="flex:1; padding:8px; border-radius:6px; border:1px solid #ddd; background:#fff; color:#475569; font-weight:600; cursor:pointer;">Sou Pai / Responsável</button>
+                </div>
                 
                 <div class="row-inputs">
                     <div class="form-group">
@@ -249,9 +285,14 @@ function redirectUser($role) {
                     </div>
                 </div>
 
-                <div class="form-group">
+                <div class="form-group" id="regBirthDateGroup">
                     <label>Data de Nascimento</label>
-                    <input type="date" name="birthDate" class="form-control" required>
+                    <input type="date" name="birthDate" id="regBirthDateInput" class="form-control" required>
+                </div>
+
+                <div class="form-group" id="regGuardianCpfGroup" style="display:none;">
+                    <label>CPF do Responsável *</label>
+                    <input type="text" name="reg_cpf" id="regGuardianCpfInput" maxlength="14" inputmode="numeric" placeholder="000.000.000-00" oninput="maskRegCPF(this)" class="form-control">
                 </div>
 
                 <div class="form-group">
@@ -281,6 +322,29 @@ function redirectUser($role) {
         function showLogin() {
             document.getElementById('register-form').classList.remove('active');
             document.getElementById('login-form').classList.add('active');
+        }
+        function setRegAccountType(type) {
+            document.getElementById('regAccountType').value = type;
+            const isG = (type === 'guardian');
+            document.getElementById('regBirthDateGroup').style.display = isG ? 'none' : 'block';
+            document.getElementById('regBirthDateInput').required = !isG;
+            document.getElementById('regGuardianCpfGroup').style.display = isG ? 'block' : 'none';
+            document.getElementById('regGuardianCpfInput').required = isG;
+            const bS = document.getElementById('btnTypeStudent');
+            const bG = document.getElementById('btnTypeGuardian');
+            bS.style.border = isG ? '1px solid #ddd' : '2px solid #27ae60';
+            bS.style.background = isG ? '#fff' : '#ecfdf5';
+            bS.style.color = isG ? '#475569' : '#15803d';
+            bG.style.border = isG ? '2px solid #27ae60' : '1px solid #ddd';
+            bG.style.background = isG ? '#ecfdf5' : '#fff';
+            bG.style.color = isG ? '#15803d' : '#475569';
+        }
+        function maskRegCPF(input) {
+            let v = (input.value || '').replace(/\D/g, '').slice(0, 11);
+            v = v.replace(/(\d{3})(\d)/, '$1.$2');
+            v = v.replace(/(\d{3})(\d)/, '$1.$2');
+            v = v.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
+            input.value = v;
         }
     </script>
 

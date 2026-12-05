@@ -333,7 +333,30 @@ function getMigrations() {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         ],
         ['type'=>'sql', 't'=>'system_settings', 'sql'=>"INSERT IGNORE INTO `system_settings` (`id`) VALUES (1)"],
-        ['type'=>'sql', 't'=>'system_settings', 'sql'=>"UPDATE `system_settings` SET `active_academic_year` = COALESCE(`active_academic_year`, YEAR(CURDATE())) WHERE `id` = 1"]
+        ['type'=>'sql', 't'=>'system_settings', 'sql'=>"UPDATE `system_settings` SET `active_academic_year` = COALESCE(`active_academic_year`, YEAR(CURDATE())) WHERE `id` = 1"],
+
+        // 7. Portal do Responsável & Solicitação de Mudança de Turma (v2.2.0)
+        ['type'=>'col', 't'=>'users', 'c'=>'guardian_user_id', 'sql'=>"ALTER TABLE `users` ADD COLUMN `guardian_user_id` INT(11) DEFAULT NULL, ADD KEY `idx_users_guardian_uid` (`guardian_user_id`)"],
+        [
+            'type' => 'tbl',
+            't' => 'course_change_requests',
+            'sql' => "CREATE TABLE IF NOT EXISTS `course_change_requests` (
+                `id` int(11) NOT NULL AUTO_INCREMENT,
+                `student_id` int(11) NOT NULL,
+                `requested_by` int(11) DEFAULT NULL,
+                `current_course_id` int(11) NOT NULL,
+                `desired_course_id` int(11) NOT NULL,
+                `reason` text DEFAULT NULL,
+                `status` enum('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+                `admin_notes` varchar(255) DEFAULT NULL,
+                `reviewed_by` int(11) DEFAULT NULL,
+                `reviewed_at` datetime DEFAULT NULL,
+                `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+                PRIMARY KEY (`id`),
+                KEY `idx_ccr_student` (`student_id`),
+                KEY `idx_ccr_status` (`status`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        ]
     ];
 }
 

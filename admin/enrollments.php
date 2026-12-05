@@ -4,6 +4,8 @@ ob_start();
 session_start();
 require_once '../config/database.php';
 require_once '../includes/enrollment_logic.php'; // Usa a lógica central
+require_once '../includes/schema_upgrade.php';
+ensureGuardianPortalSchema($pdo);
 
 ini_set('display_errors', 1); error_reporting(E_ALL);
 
@@ -55,6 +57,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             }
             $msgType = 'approved';
         }
+        elseif ($_POST['action'] === 'approve_course_change') {
+            $reqId = (int)($_POST['req_id'] ?? 0);
+            $stR = $pdo->prepare("SELECT * FROM course_change_requests WHERE id = ? AND status = 'pending' LIMIT 1");
+            $stR->execute([$reqId]);
+            $req = $stR->fetch(PDO::FETCH_ASSOC);
+            if ($req) {
+                $rSid = (int)$req['student_id'];
+                $rCur = (int)$req['current_course_id'];
+                $rDes = (int)$req['desired_course_id'];
+                $chkEx = $pdo->prepare("SELECT COUNT(*) FROM enrollments WHERE studentId = ? AND courseId = ?");
+                $chkEx->execute([$rSid, $rDes]);
+                if ((int)$chkEx->fetchColumn() > 0) {
+                    throw new Exception("O aluno já possui matrícula na turma de destino.");
+                }
+                $pdo->prepare("UPDATE enrollments SET courseId = ? WHERE studentId = ? AND courseId = ?")->execute([$rDes, $rSid, $rCur]);
+                $pdo->prepare("UPDATE payments SET courseId = ? WHERE studentId = ? AND courseId = ? AND status IN ('Pendente', 'Atrasado')")->execute([$rDes, $rSid, $rCur]);
+                $pdo->prepare("UPDATE course_change_requests SET status = 'approved', reviewed_by = ?, reviewed_at = NOW() WHERE id = ?")->execute([(int)($_SESSION['user_id'] ?? 0), $reqId]);
+            }
+            $msgType = 'change_approved';
+        }
+        elseif ($_POST['action'] === 'reject_course_change') {
+            $reqId = (int)($_POST['req_id'] ?? 0);
+            $pdo->prepare("UPDATE course_change_requests SET status = 'rejected', reviewed_by = ?, reviewed_at = NOW() WHERE id = ? AND status = 'pending'")
+                ->execute([(int)($_SESSION['user_id'] ?? 0), $reqId]);
+            $msgType = 'change_rejected';
+        }
 
         $pdo->commit();
         header("Location: enrollments.php?msg=$msgType");
@@ -78,6 +106,8 @@ if (isset($_GET['msg'])) {
     if ($_GET['msg'] == 'approved') $msg = '<div class="alert alert-success">Matrícula <b>APROVADA/REATIVADA</b>! Financeiro ajustado. <span class="alert-close" onclick="this.parentElement.remove();">&times;</span></div>';
     if ($_GET['msg'] == 'error') $msg = '<div class="alert alert-danger">Erro: '.htmlspecialchars($_GET['err'] ?? '').' <span class="alert-close" onclick="this.parentElement.remove();">&times;</span></div>';
     if ($_GET['msg'] == 'canceled') $msg = '<div class="alert alert-warning">Matrícula <b>CANCELADA</b>. <span class="alert-close" onclick="this.parentElement.remove();">&times;</span></div>';
+    if ($_GET['msg'] == 'change_approved') $msg = '<div class="alert alert-success"><b>Mudança de turma aprovada!</b> Matrícula e faturas pendentes transferidas. <span class="alert-close" onclick="this.parentElement.remove();">&times;</span></div>';
+    if ($_GET['msg'] == 'change_rejected') $msg = '<div class="alert alert-warning">Solicitação de mudança de turma <b>recusada</b>. <span class="alert-close" onclick="this.parentElement.remove();">&times;</span></div>';
 }
 
 // Filtros
@@ -116,6 +146,53 @@ function buildEnrollQueryUrl($overrides = []) {
 
 <div class="content-wrapper">
     <?php echo $msg; ?>
+
+    <?php
+    $pendingChangeRequests = [];
+    try {
+        $pendingChangeRequests = $pdo->query("
+            SELECT r.*, u.firstName, u.lastName, c1.name AS current_course, c2.name AS desired_course
+            FROM course_change_requests r
+            JOIN users u ON u.id = r.student_id
+            JOIN courses c1 ON c1.id = r.current_course_id
+            JOIN courses c2 ON c2.id = r.desired_course_id
+            WHERE r.status = 'pending'
+            ORDER BY r.created_at ASC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {}
+    if (!empty($pendingChangeRequests)):
+    ?>
+    <div class="card-box" style="margin-bottom:18px; border-left:4px solid #f59e0b; background:#fffbeb;">
+        <h4 style="margin:0 0 10px 0; color:#92400e;"><i class="fas fa-exchange-alt"></i> Solicitações de Mudança de Turma (<?php echo count($pendingChangeRequests); ?>)</h4>
+        <?php foreach ($pendingChangeRequests as $pcr): ?>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:8px 0; border-bottom:1px solid #fde68a;">
+                <div>
+                    <strong><?php echo htmlspecialchars(trim($pcr['firstName'] . ' ' . $pcr['lastName'])); ?></strong>:
+                    <span><?php echo htmlspecialchars($pcr['current_course']); ?></span> → <strong><?php echo htmlspecialchars($pcr['desired_course']); ?></strong>
+                    <?php if (!empty($pcr['reason'])): ?>
+                        <div style="font-size:0.82rem; color:#78350f;">Motivo: <?php echo htmlspecialchars($pcr['reason']); ?></div>
+                    <?php endif; ?>
+                </div>
+                <div style="display:flex; gap:6px;">
+                    <form method="POST" style="margin:0;">
+                        <input type="hidden" name="action" value="approve_course_change">
+                        <input type="hidden" name="student_id" value="<?php echo (int)$pcr['student_id']; ?>">
+                        <input type="hidden" name="course_id" value="<?php echo (int)$pcr['current_course_id']; ?>">
+                        <input type="hidden" name="req_id" value="<?php echo (int)$pcr['id']; ?>">
+                        <button type="submit" class="btn-save" style="background:#16a34a; color:#fff; border:none; padding:6px 12px; font-size:0.8rem; cursor:pointer;"><i class="fas fa-check"></i> Aprovar Mudança</button>
+                    </form>
+                    <form method="POST" style="margin:0;">
+                        <input type="hidden" name="action" value="reject_course_change">
+                        <input type="hidden" name="student_id" value="<?php echo (int)$pcr['student_id']; ?>">
+                        <input type="hidden" name="course_id" value="<?php echo (int)$pcr['current_course_id']; ?>">
+                        <input type="hidden" name="req_id" value="<?php echo (int)$pcr['id']; ?>">
+                        <button type="submit" class="btn-save" style="background:#dc2626; color:#fff; border:none; padding:6px 12px; font-size:0.8rem; cursor:pointer;"><i class="fas fa-times"></i> Recusar</button>
+                    </form>
+                </div>
+            </div>
+        <?php endforeach; ?>
+    </div>
+    <?php endif; ?>
 
     <div class="page-header" style="margin-bottom: 18px;">
         <div class="page-title-group">
