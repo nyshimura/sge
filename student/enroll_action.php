@@ -1,7 +1,10 @@
 <?php
 // student/enroll_action.php
 require_once '../config/database.php';
-session_start();
+require_once '../includes/functions.php';
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
 header('Content-Type: application/json');
 
