@@ -122,6 +122,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $feedback = '<div class="g-alert g-alert-ok">' . ($respVal === 'accepted' ? 'Termo aceito com sucesso!' : 'Resposta de recusa registrada.') . '</div>';
             }
         }
+        // 4. Assinar Termo de Uso de Imagem da matrícula do filho
+        elseif ($action === 'sign_image_term') {
+            $sId = (int)($_POST['student_id'] ?? 0);
+            $cId = (int)($_POST['course_id'] ?? 0);
+            $myChildren = getGuardianChildren($pdo, $guardianId, $gEmail, $gCpf);
+            $allowedIds = array_map(fn($c) => (int)$c['id'], $myChildren);
+            if ($sId > 0 && $cId > 0 && in_array($sId, $allowedIds, true)) {
+                $pdo->prepare("UPDATE enrollments SET termsAcceptedAt = NOW() WHERE studentId = ? AND courseId = ?")
+                    ->execute([$sId, $cId]);
+                $feedback = '<div class="g-alert g-alert-ok"><strong>Termo de Uso de Imagem assinado!</strong></div>';
+            }
+        }
     }
 }
 
@@ -132,7 +144,13 @@ $childIds = array_map(fn($c) => (int)$c['id'], $children);
 $enrollmentsByChild = [];
 $pendingPayments = [];
 $pendingEvents = [];
+$pendingImageTerms = [];
 $changeRequests = [];
+$imageTermText = '';
+try {
+    $stTermSet = $pdo->query("SELECT term_text_minor, term_text_adult FROM system_settings WHERE id = 1 LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $imageTermText = trim((string)($stTermSet['term_text_minor'] ?? '')) ?: trim((string)($stTermSet['term_text_adult'] ?? '')) ?: 'Autorizo o uso de imagem do aluno para fins pedagógicos e institucionais da escola.';
+} catch (Exception $e) {}
 $totalPendingAmount = 0.0;
 $totalActiveCourses = 0;
 
@@ -167,6 +185,21 @@ if (!empty($childIds)) {
     foreach ($pendingPayments as $pp) {
         $totalPendingAmount += (float)$pp['amount'];
     }
+
+    try {
+        $stImgT = $pdo->prepare("
+            SELECT e.studentId, e.courseId, c.name AS course_name, u.firstName, u.lastName
+            FROM enrollments e
+            JOIN courses c ON c.id = e.courseId
+            JOIN users u ON u.id = e.studentId
+            WHERE e.studentId IN ($ph)
+              AND e.status IN ('Aprovada', 'Ativo', 'Pendente')
+              AND (e.termsAcceptedAt IS NULL OR e.termsAcceptedAt = '0000-00-00 00:00:00')
+            ORDER BY u.firstName ASC, c.name ASC
+        ");
+        $stImgT->execute($childIds);
+        $pendingImageTerms = $stImgT->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {}
 
     try {
         $stEvt = $pdo->prepare("
@@ -271,7 +304,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
             <?php if (($me['role'] ?? '') === 'student'): ?>
                 <li><a href="../student/index.php"><i class="fas fa-graduation-cap"></i> <span>Meu Painel Aluno</span></a></li>
             <?php endif; ?>
-            <li><a href="../edit_profile.php"><i class="fas fa-user-cog"></i> <span>Meu Perfil</span></a></li>
+            <li><a href="profile.php"><i class="fas fa-user-cog"></i> <span>Meu Perfil</span></a></li>
             <li class="mobile-logout"><a href="../logout.php"><i class="fas fa-sign-out-alt"></i> <span>Sair</span></a></li>
         </ul>
     </div>
@@ -305,7 +338,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                 </div>
                 <div class="stat-card">
                     <div class="stat-icon" style="background:#fee2e2; color:#b91c1c;"><i class="fas fa-file-signature"></i></div>
-                    <div class="stat-info"><h4>Termos Pendentes</h4><p><?php echo count($pendingEvents); ?></p></div>
+                    <div class="stat-info"><h4>Termos Pendentes</h4><p><?php echo count($pendingImageTerms) + count($pendingEvents); ?></p></div>
                 </div>
             </div>
 
@@ -403,13 +436,25 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                 <?php endif; ?>
             </div>
 
-            <div class="card-box" style="margin-bottom:20px; <?php echo !empty($pendingEvents) ? 'border-left:4px solid #f59e0b;' : ''; ?>">
-                <h4 style="margin:0 0 12px 0; color:<?php echo !empty($pendingEvents) ? '#92400e' : '#0f172a'; ?>;">
-                    <i class="fas fa-file-signature" style="color:<?php echo !empty($pendingEvents) ? '#d97706' : '#27ae60'; ?>;"></i> Termos Pendentes dos Filhos
+            <?php $totalTermsPend = count($pendingImageTerms) + count($pendingEvents); ?>
+            <div class="card-box" style="margin-bottom:20px; <?php echo $totalTermsPend > 0 ? 'border-left:4px solid #f59e0b;' : ''; ?>">
+                <h4 style="margin:0 0 12px 0; color:<?php echo $totalTermsPend > 0 ? '#92400e' : '#0f172a'; ?>;">
+                    <i class="fas fa-file-signature" style="color:<?php echo $totalTermsPend > 0 ? '#d97706' : '#27ae60'; ?>;"></i> Termos Pendentes dos Filhos
                 </h4>
-                <?php if (empty($pendingEvents)): ?>
-                    <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhum termo de evento pendente no momento.</p>
+                <?php if ($totalTermsPend === 0): ?>
+                    <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhum termo pendente no momento.</p>
                 <?php else: ?>
+                    <?php foreach ($pendingImageTerms as $pit): ?>
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap;">
+                            <div>
+                                <strong><?php echo htmlspecialchars(trim($pit['firstName'] . ' ' . $pit['lastName'])); ?></strong> — Termo de Uso de Imagem
+                                <span style="font-size:0.8rem; color:#64748b;">(<?php echo htmlspecialchars($pit['course_name']); ?>)</span>
+                            </div>
+                            <button type="button" onclick='openImageTermModal(<?php echo (int)$pit["studentId"]; ?>, <?php echo (int)$pit["courseId"]; ?>, <?php echo htmlspecialchars(json_encode(trim($pit["firstName"] . " " . $pit["lastName"]) . " — " . $pit["course_name"]), ENT_QUOTES); ?>)' class="g-btn g-btn-primary" style="padding:6px 12px; font-size:0.78rem;">
+                                <i class="fas fa-pen-nib"></i> Ler e Assinar
+                            </button>
+                        </div>
+                    <?php endforeach; ?>
                     <?php foreach ($pendingEvents as $pe): ?>
                         <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap;">
                             <div>
@@ -443,6 +488,26 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                     <?php endforeach; ?>
                 </div>
             <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Modal Assinar Termo de Uso de Imagem -->
+    <div id="imageTermModal" class="g-modal-overlay">
+        <div class="g-modal-card" style="max-width:540px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 style="margin:0; color:#0f172a; font-size:1.08rem;">Termo de Uso de Imagem</h3>
+                <button type="button" onclick="document.getElementById('imageTermModal').style.display='none'" style="background:none; border:none; font-size:1.3rem; cursor:pointer; color:#64748b;">&times;</button>
+            </div>
+            <div style="font-size:0.84rem; color:#475569; margin-bottom:10px;"><strong id="imgTermStudentCourse"></strong></div>
+            <div style="max-height:240px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; font-size:0.88rem; color:#334155; white-space:pre-line; margin-bottom:16px;"><?php echo htmlspecialchars($imageTermText); ?></div>
+            <form method="POST" style="display:flex; gap:10px;">
+                <?php echo csrfField(); ?>
+                <input type="hidden" name="action" value="sign_image_term">
+                <input type="hidden" name="student_id" id="imgTermStudentId" value="">
+                <input type="hidden" name="course_id" id="imgTermCourseId" value="">
+                <button type="button" onclick="document.getElementById('imageTermModal').style.display='none'" class="g-btn" style="flex:1; background:#e2e8f0; color:#334155;">Cancelar</button>
+                <button type="submit" class="g-btn g-btn-primary" style="flex:1;"><i class="fas fa-check"></i> Aceitar e Assinar</button>
+            </form>
         </div>
     </div>
 
@@ -556,6 +621,12 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
             };
         }
     });
+    function openImageTermModal(studentId, courseId, label) {
+        document.getElementById('imgTermStudentId').value = studentId;
+        document.getElementById('imgTermCourseId').value = courseId;
+        document.getElementById('imgTermStudentCourse').textContent = label || '';
+        document.getElementById('imageTermModal').style.display = 'flex';
+    }
     function openTermModal(termId, studentId, title, content, studentName) {
         document.getElementById('termModalId').value = termId;
         document.getElementById('termModalStudentId').value = studentId;
