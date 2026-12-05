@@ -53,6 +53,15 @@ try {
         $guardianEmail = !empty($inputData['guardianEmail']) ? trim($inputData['guardianEmail']) : null;
         $guardianPhone = !empty($inputData['guardianPhone']) ? trim($inputData['guardianPhone']) : null;
 
+        // Proteção: após cadastrado, apenas admin/superadmin pode alterar guardianEmail
+        $stCurGE = $pdo->prepare("SELECT guardianEmail FROM users WHERE id = ? LIMIT 1");
+        $stCurGE->execute([$studentId]);
+        $existingGE = trim((string)$stCurGE->fetchColumn());
+        $isAdmEditor = in_array($_SESSION['real_role'] ?? $_SESSION['user_role'] ?? '', ['admin', 'superadmin'], true);
+        if ($existingGE !== '' && !$isAdmEditor) {
+            $guardianEmail = $existingGE;
+        }
+
         $isMinorStudent = false;
         if ($birthDate) {
             $dobObj = date_create($birthDate);

@@ -58,9 +58,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     }
 
     // Campos do Guardião
+    $stCurGE = $pdo->prepare("SELECT guardianEmail FROM users WHERE id = ? LIMIT 1");
+    $stCurGE->execute([$userId]);
+    $existingGE = trim((string)$stCurGE->fetchColumn());
+    $isAdmEditor = in_array($_SESSION['real_role'] ?? $_SESSION['user_role'] ?? '', ['admin', 'superadmin'], true);
+
     $guardianName = ($age < 18) ? trim($_POST['guardianName']) : null;
     $guardianPhone = ($age < 18) ? trim($_POST['guardianPhone']) : null;
-    $guardianEmail = ($age < 18) ? trim($_POST['guardianEmail']) : null;
+    $guardianEmail = ($age < 18) ? (($existingGE !== '' && !$isAdmEditor) ? $existingGE : trim($_POST['guardianEmail'])) : ($existingGE !== '' && !$isAdmEditor ? $existingGE : null);
     $guardianRG = ($age < 18) ? trim($_POST['guardianRG']) : null;
     $guardianCPF = ($age < 18) ? trim($_POST['guardianCPF']) : null;
 
@@ -215,7 +220,12 @@ try {
                 <div class="form-grid">
                     <div class="form-group span-2"><label>Nome</label><input type="text" name="guardianName" class="form-control" value="<?php echo htmlspecialchars($user['guardianName']); ?>"></div>
                     <div class="form-group"><label>Telefone</label><input type="text" name="guardianPhone" class="form-control" value="<?php echo htmlspecialchars($user['guardianPhone']); ?>"></div>
-                    <div class="form-group"><label>E-mail</label><input type="email" name="guardianEmail" class="form-control" value="<?php echo htmlspecialchars($user['guardianEmail']); ?>"></div>
+                    <?php $lockGE = (!empty(trim((string)($user['guardianEmail'] ?? ''))) && !in_array($_SESSION['real_role'] ?? $_SESSION['user_role'] ?? '', ['admin', 'superadmin'], true)); ?>
+                    <div class="form-group">
+                        <label>E-mail <?php if ($lockGE) echo '<i class="fas fa-lock" title="Apenas o administrador pode alterar"></i>'; ?></label>
+                        <input type="email" name="guardianEmail" class="form-control" <?php echo $lockGE ? 'readonly style="background:#f1f5f9;color:#64748b;cursor:not-allowed;"' : ''; ?> value="<?php echo htmlspecialchars($user['guardianEmail']); ?>">
+                        <?php if ($lockGE): ?><small style="color:#64748b;font-size:0.75rem;">Apenas o administrador pode alterar após cadastrado.</small><?php endif; ?>
+                    </div>
                     <div class="form-group"><label>CPF</label><input type="text" name="guardianCPF" class="form-control" value="<?php echo htmlspecialchars($user['guardianCPF']); ?>"></div>
                     <div class="form-group"><label>RG</label><input type="text" name="guardianRG" class="form-control" value="<?php echo htmlspecialchars($user['guardianRG']); ?>"></div>
                 </div>

@@ -329,9 +329,10 @@ $courses = $stmt->fetchAll();
                             </div>
                         </div>
                         <div class="input-row">
+                            <?php $lockGE = (!empty(trim((string)($me['guardianEmail'] ?? ''))) && !in_array($_SESSION['real_role'] ?? $_SESSION['user_role'] ?? '', ['admin', 'superadmin'], true)); ?>
                             <div class="input-group">
-                                <label>E-mail do Responsável</label>
-                                <input type="email" name="guardianEmail" value="<?php echo htmlspecialchars($me['guardianEmail']); ?>">
+                                <label>E-mail do Responsável <?php if ($lockGE) echo '<i class="fas fa-lock" title="Apenas o administrador pode alterar"></i>'; ?></label>
+                                <input type="email" name="guardianEmail" <?php echo $lockGE ? 'readonly style="background:#f1f5f9;color:#64748b;cursor:not-allowed;"' : ''; ?> value="<?php echo htmlspecialchars($me['guardianEmail']); ?>">
                             </div>
                             <div class="input-group">
                                 <label>Telefone</label>
