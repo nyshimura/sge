@@ -104,6 +104,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
             }
         }
+        // 3. Responder Termo de Evento de um filho diretamente
+        elseif ($action === 'respond_event_term') {
+            $tId = (int)($_POST['term_id'] ?? 0);
+            $sId = (int)($_POST['student_id'] ?? 0);
+            $respVal = ($_POST['response'] ?? '') === 'accepted' ? 'accepted' : (($_POST['response'] ?? '') === 'declined' ? 'declined' : '');
+            $myChildren = getGuardianChildren($pdo, $guardianId, $gEmail, $gCpf);
+            $allowedIds = array_map(fn($c) => (int)$c['id'], $myChildren);
+            if ($tId > 0 && $respVal !== '' && in_array($sId, $allowedIds, true)) {
+                $chkR = $pdo->prepare("SELECT id FROM event_term_responses WHERE term_id = ? AND studentId = ? LIMIT 1");
+                $chkR->execute([$tId, $sId]);
+                if ($chkR->fetchColumn()) {
+                    $pdo->prepare("UPDATE event_term_responses SET status = ?, responded_at = NOW() WHERE term_id = ? AND studentId = ?")->execute([$respVal, $tId, $sId]);
+                } else {
+                    $pdo->prepare("INSERT INTO event_term_responses (term_id, studentId, status, responded_at) VALUES (?, ?, ?, NOW())")->execute([$tId, $sId, $respVal]);
+                }
+                $feedback = '<div class="g-alert g-alert-ok">' . ($respVal === 'accepted' ? 'Termo aceito com sucesso!' : 'Resposta de recusa registrada.') . '</div>';
+            }
+        }
     }
 }
 
@@ -152,7 +170,7 @@ if (!empty($childIds)) {
 
     try {
         $stEvt = $pdo->prepare("
-            SELECT t.id AS term_id, t.title, t.courseId, c.name AS course_name, e.studentId, u.firstName, u.lastName
+            SELECT t.id AS term_id, t.title, t.content, t.courseId, c.name AS course_name, e.studentId, u.firstName, u.lastName
             FROM event_terms t
             JOIN courses c ON c.id = t.courseId
             JOIN enrollments e ON e.courseId = t.courseId AND e.status = 'Aprovada'
@@ -385,22 +403,28 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                 <?php endif; ?>
             </div>
 
-            <?php if (!empty($pendingEvents)): ?>
-                <div class="card-box" style="margin-bottom:20px; border-left:4px solid #f59e0b;">
-                    <h4 style="margin:0 0 10px 0; color:#92400e;"><i class="fas fa-file-signature"></i> Termos de Eventos Pendentes</h4>
+            <div class="card-box" style="margin-bottom:20px; <?php echo !empty($pendingEvents) ? 'border-left:4px solid #f59e0b;' : ''; ?>">
+                <h4 style="margin:0 0 12px 0; color:<?php echo !empty($pendingEvents) ? '#92400e' : '#0f172a'; ?>;">
+                    <i class="fas fa-file-signature" style="color:<?php echo !empty($pendingEvents) ? '#d97706' : '#27ae60'; ?>;"></i> Termos Pendentes dos Filhos
+                </h4>
+                <?php if (empty($pendingEvents)): ?>
+                    <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhum termo de evento pendente no momento.</p>
+                <?php else: ?>
                     <?php foreach ($pendingEvents as $pe): ?>
-                        <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap;">
                             <div>
-                                <strong><?php echo htmlspecialchars($pe['firstName']); ?></strong> — <?php echo htmlspecialchars($pe['title']); ?>
+                                <strong><?php echo htmlspecialchars(trim($pe['firstName'] . ' ' . $pe['lastName'])); ?></strong> — <?php echo htmlspecialchars($pe['title']); ?>
                                 <span style="font-size:0.8rem; color:#64748b;">(<?php echo htmlspecialchars($pe['course_name']); ?>)</span>
                             </div>
-                            <a href="act_as.php?child_id=<?php echo (int)$pe['studentId']; ?>&to=course&cid=<?php echo (int)$pe['courseId']; ?>" class="g-btn g-btn-outline" style="padding:6px 12px; font-size:0.78rem;">
-                                Responder Termo
-                            </a>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" onclick='openTermModal(<?php echo (int)$pe["term_id"]; ?>, <?php echo (int)$pe["studentId"]; ?>, <?php echo htmlspecialchars(json_encode($pe["title"]), ENT_QUOTES); ?>, <?php echo htmlspecialchars(json_encode($pe["content"] ?? ""), ENT_QUOTES); ?>, <?php echo htmlspecialchars(json_encode(trim($pe["firstName"] . " " . $pe["lastName"])), ENT_QUOTES); ?>)' class="g-btn g-btn-primary" style="padding:6px 12px; font-size:0.78rem;">
+                                    <i class="fas fa-eye"></i> Ler e Responder
+                                </button>
+                            </div>
                         </div>
                     <?php endforeach; ?>
-                </div>
-            <?php endif; ?>
+                <?php endif; ?>
+            </div>
 
             <?php if (!empty($changeRequests)): ?>
                 <div class="card-box">
@@ -419,6 +443,30 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                     <?php endforeach; ?>
                 </div>
             <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Modal Ler e Responder Termo -->
+    <div id="termReadModal" class="g-modal-overlay">
+        <div class="g-modal-card" style="max-width:540px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <h3 style="margin:0; color:#0f172a; font-size:1.08rem;" id="termModalTitle">Termo</h3>
+                <button type="button" onclick="document.getElementById('termReadModal').style.display='none'" style="background:none; border:none; font-size:1.3rem; cursor:pointer; color:#64748b;">&times;</button>
+            </div>
+            <div style="font-size:0.84rem; color:#475569; margin-bottom:10px;">Aluno(a): <strong id="termModalStudent"></strong></div>
+            <div id="termModalBody" style="max-height:240px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; font-size:0.88rem; color:#334155; white-space:pre-line; margin-bottom:16px;"></div>
+            <form method="POST" style="display:flex; gap:10px; flex-wrap:wrap;">
+                <?php echo csrfField(); ?>
+                <input type="hidden" name="action" value="respond_event_term">
+                <input type="hidden" name="term_id" id="termModalId" value="">
+                <input type="hidden" name="student_id" id="termModalStudentId" value="">
+                <button type="submit" name="response" value="declined" class="g-btn" style="flex:1; background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;">
+                    <i class="fas fa-times"></i> Recusar
+                </button>
+                <button type="submit" name="response" value="accepted" class="g-btn g-btn-primary" style="flex:1;">
+                    <i class="fas fa-check"></i> Aceitar Termo
+                </button>
+            </form>
         </div>
     </div>
 
@@ -508,6 +556,14 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
             };
         }
     });
+    function openTermModal(termId, studentId, title, content, studentName) {
+        document.getElementById('termModalId').value = termId;
+        document.getElementById('termModalStudentId').value = studentId;
+        document.getElementById('termModalTitle').textContent = title || 'Termo';
+        document.getElementById('termModalStudent').textContent = studentName || '';
+        document.getElementById('termModalBody').textContent = content || '';
+        document.getElementById('termReadModal').style.display = 'flex';
+    }
     function maskCPF(input) {
         let v = (input.value || '').replace(/\D/g, '').slice(0, 11);
         v = v.replace(/(\d{3})(\d)/, '$1.$2');
