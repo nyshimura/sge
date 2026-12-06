@@ -67,13 +67,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $age = (new DateTime())->diff($dob)->y;
                     $hash = password_hash($cPass, PASSWORD_DEFAULT);
                     $cCpfFmt = !empty($cCpf) ? formatCPF($cCpf) : null;
+                    $childPic = generateDicebearAvatar($cFirst . ' ' . $cLast);
 
                     $ins = $pdo->prepare("
-                        INSERT INTO users (firstName, lastName, email, cpf, password_hash, birthDate, age, role, guardianName, guardianCPF, guardianEmail, guardianPhone, guardian_user_id, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 'student', ?, ?, ?, ?, ?, NOW())
+                        INSERT INTO users (firstName, lastName, email, cpf, password_hash, birthDate, age, role, profilePicture, guardianName, guardianCPF, guardianEmail, guardianPhone, guardian_user_id, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 'student', ?, ?, ?, ?, ?, ?, NOW())
                     ");
                     $ins->execute([
-                        $cFirst, $cLast, $cEmail, $cCpfFmt, $hash, $cBirth, $age,
+                        $cFirst, $cLast, $cEmail, $cCpfFmt, $hash, $cBirth, $age, $childPic,
                         $gFullName, $gCpf !== '' ? $gCpf : null, $gEmail, $gPhone !== '' ? $gPhone : null, $guardianId
                     ]);
                     $feedback = '<div class="g-alert g-alert-ok"><strong>Filho(a) cadastrado(a) com sucesso!</strong> Já vinculado ao seu painel.</div>';
@@ -243,7 +244,7 @@ try {
     }
 } catch (Exception $e) {}
 
-$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($gFullName) . "&background=27ae60&color=fff";
+$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api.dicebear.com/9.x/adventurer/svg?seed=" . urlencode($gFullName ?: 'SGE'));
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -368,7 +369,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                     <?php foreach ($children as $ch):
                         $cid = (int)$ch['id'];
                         $chCourses = $enrollmentsByChild[$cid] ?? [];
-                        $chPic = !empty($ch['profilePicture']) ? $ch['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($ch['firstName'] . ' ' . $ch['lastName']) . "&background=27ae60&color=fff";
+                        $chPic = !empty($ch['profilePicture']) ? $ch['profilePicture'] : ("https://api.dicebear.com/9.x/adventurer/svg?seed=" . urlencode(trim($ch['firstName'] . ' ' . $ch['lastName'])));
                     ?>
                         <div class="g-child-card">
                             <div style="display:flex; align-items:center; gap:12px;">

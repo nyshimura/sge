@@ -148,4 +148,18 @@ function formatCPF($cpf) {
     }
     return substr($digits, 0, 3) . '.' . substr($digits, 3, 3) . '.' . substr($digits, 6, 3) . '-' . substr($digits, 9, 2);
 }
+
+/**
+ * Gera avatar DiceBear (estilo adventurer) em base64 data URI, igual ao cadastro de aluno.
+ */
+function generateDicebearAvatar($fullName) {
+    $seed = urlencode(trim((string)$fullName) ?: 'SGE');
+    $url = "https://api.dicebear.com/9.x/adventurer/svg?seed=" . $seed;
+    $ctx = stream_context_create(['http' => ['timeout' => 3]]);
+    $svg = @file_get_contents($url, false, $ctx);
+    if ($svg !== false && $svg !== '') {
+        return 'data:image/svg+xml;base64,' . base64_encode($svg);
+    }
+    return null;
+}
 ?>

@@ -98,12 +98,13 @@ function provisionAndSendGuardianReset(PDO $pdo, string $email, string $baseLibP
     $gPhone = !empty($child['guardianPhone']) ? trim($child['guardianPhone']) : null;
     $token = bin2hex(random_bytes(32));
     $expires = date('Y-m-d H:i:s', strtotime('+2 hours'));
+    $avatarPic = function_exists('generateDicebearAvatar') ? generateDicebearAvatar($fullName) : null;
 
     $ins = $pdo->prepare("
-        INSERT INTO users (firstName, lastName, email, phone, cpf, password_hash, reset_token, reset_token_expires_at, role, age, created_at)
-        VALUES (?, ?, ?, ?, ?, '', ?, ?, 'guardian', 30, NOW())
+        INSERT INTO users (firstName, lastName, email, phone, cpf, password_hash, reset_token, reset_token_expires_at, role, age, profilePicture, created_at)
+        VALUES (?, ?, ?, ?, ?, '', ?, ?, 'guardian', 30, ?, NOW())
     ");
-    $ins->execute([$firstName, $lastName, $cleanEmail, $gPhone, $gCpf, $token, $expires]);
+    $ins->execute([$firstName, $lastName, $cleanEmail, $gPhone, $gCpf, $token, $expires, $avatarPic]);
     $guardianId = (int)$pdo->lastInsertId();
 
     linkChildrenToGuardian($pdo, $guardianId, $cleanEmail, (string)$gCpf);

@@ -95,7 +95,7 @@ try {
 } catch (Exception $e) {}
 
 $gFullName = trim(($me['firstName'] ?? '') . ' ' . ($me['lastName'] ?? ''));
-$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($gFullName) . "&background=27ae60&color=fff&size=140";
+$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api.dicebear.com/9.x/adventurer/svg?seed=" . urlencode($gFullName ?: 'SGE'));
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
