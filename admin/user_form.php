@@ -136,9 +136,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                             guardianCPF = COALESCE(NULLIF(guardianCPF, ''), ?),
                             guardianPhone = COALESCE(NULLIF(guardianPhone, ''), ?)
                         WHERE id = ? AND role = 'student'
+                          AND (guardian_user_id IS NULL OR guardian_user_id = 0 OR guardian_user_id = ?)
+                          AND ((birthDate IS NOT NULL AND birthDate <> '0000-00-00' AND TIMESTAMPDIFF(YEAR, birthDate, CURDATE()) < 18) OR ((birthDate IS NULL OR birthDate = '0000-00-00') AND age IS NOT NULL AND age < 18))
                     ");
                     foreach ($selectedKids as $sid) {
-                        $updKid->execute([(int)$id, $gFullName, $email, $cpf, $phone, $sid]);
+                        $updKid->execute([(int)$id, $gFullName, $email, $cpf, $phone, $sid, (int)$id]);
                     }
                 }
             }
@@ -195,8 +197,17 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         </div>
 
         <?php
-            $allStudents = $pdo->prepare("SELECT id, firstName, lastName, email, guardian_user_id, guardianEmail, guardianCPF FROM users WHERE role = 'student' AND id <> ? ORDER BY firstName ASC, lastName ASC");
-            $allStudents->execute([(int)$id]);
+            $allStudents = $pdo->prepare("
+                SELECT id, firstName, lastName, email, age, birthDate, guardian_user_id, guardianEmail, guardianCPF
+                FROM users
+                WHERE role = 'student'
+                  AND id <> ?
+                  AND ((birthDate IS NOT NULL AND birthDate <> '0000-00-00' AND TIMESTAMPDIFF(YEAR, birthDate, CURDATE()) < 18)
+                       OR ((birthDate IS NULL OR birthDate = '0000-00-00') AND age IS NOT NULL AND age < 18))
+                  AND (guardian_user_id IS NULL OR guardian_user_id = 0 OR guardian_user_id = ?)
+                ORDER BY firstName ASC, lastName ASC
+            ");
+            $allStudents->execute([(int)$id, (int)$id]);
             $studentList = $allStudents->fetchAll(PDO::FETCH_ASSOC);
 
             $cpfDigitsG = preg_replace('/\D/', '', (string)$cpf);
