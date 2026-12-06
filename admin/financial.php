@@ -1735,10 +1735,6 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Registrar Repasse</button>
             </div>
         </form>
-        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
-            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
-            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
-        </div>
     </div>
 </div>
 
@@ -1787,10 +1783,6 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Salvar Alterações</button>
             </div>
         </form>
-        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
-            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
-            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
-        </div>
     </div>
 </div>
 
@@ -1798,7 +1790,7 @@ if ($isAjaxPost) {
 
 <!-- MODAL: CORRIGIR REPASSE PAGO (COM AUDITORIA) -->
 <div id="editPayoutModal" class="modal-overlay" style="display:none;">
-    <div class="modal-content-custom" style="max-width:460px; text-align:left;">
+    <div class="modal-content-custom" style="max-width:560px; max-height:90vh; overflow-y:auto; text-align:left;">
         <h3 style="margin-top:0;">Corrigir Repasse (Com Auditoria)</h3>
         <p id="editPayoutTeacherLabel" style="margin-bottom:12px; font-weight:600; color:#0f172a;"></p>
         <form method="POST" data-ajax-fin="1">
