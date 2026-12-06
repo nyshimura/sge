@@ -229,16 +229,57 @@ $placeholders = [
     'email_approval' => ['Geral' => ['{{aluno_nome}}', '{{responsavel_nome}}', '{{curso_nome}}', '{{link_contrato}}']],
     'email_reset' => ['Geral' => ['{{user_name}}', '{{reset_link}}']],
     'email_finance' => ['Geral' => ['{{aluno_nome}}', '{{responsavel_nome}}', '{{curso_nome}}', '{{valor}}', '{{vencimento}}', '{{pix_copia_cola}}']],
-    'contract' => ['Geral' => ['{{aluno_nome}}', '{{aluno_cpf}}', '{{curso_nome}}', '{{curso_valor}}']]
+    'contract' => ['Geral' => [
+        '{{aluno_nome}}', '{{aluno_cpf}}', '{{aluno_rg}}', '{{aluno_endereco}}',
+        '{{responsavel_nome}}', '{{responsavel_cpf}}', '{{responsavel_rg}}',
+        '{{contratante_nome}}', '{{contratante_cpf}}', '{{contratante_rg}}', '{{contratante_endereco}}',
+        '{{curso_nome}}', '{{curso_mensalidade}}', '{{vencimento_dia}}', '{{clausula_financeira}}',
+        '{{escola_nome}}', '{{escola_cnpj}}', '{{data_atual_extenso}}'
+    ]],
+    'certificate' => ['Geral' => [
+        '{{aluno_nome}}', '{{aluno_cpf}}', '{{aluno_rg}}',
+        '{{curso_nome}}', '{{curso_carga_horaria}}', '{{professor_nome}}',
+        '{{escola_nome}}', '{{escola_cnpj}}', '{{data_conclusao}}', '{{data_emissao_extenso}}'
+    ]]
 ];
 
-function renderToolbar($targetId) {
+function renderToolbar($targetId, $placeholderGroup = '') {
+    global $placeholders;
+    echo '<div class="rich-editor-shell" data-target="' . htmlspecialchars($targetId) . '">';
     echo '<div class="editor-toolbar">
-            <button type="button" class="editor-btn" onclick="wrapText(\''.$targetId.'\', \'<b>\', \'</b>\')"><b>B</b></button>
-            <button type="button" class="editor-btn" onclick="wrapText(\''.$targetId.'\', \'<i>\', \'</i>\')"><i>I</i></button>
-            <button type="button" class="editor-btn" onclick="insertTagAtCursor(\''.$targetId.'\', \'<br>\')">BR</button>
-            <button type="button" class="editor-btn" onclick="wrapText(\''.$targetId.'\', \'<p>\', \'</p>\')">P</button>
+            <button type="button" class="editor-btn" title="Negrito" onclick="execRichCmd(\''.$targetId.'\', \'bold\')"><b>B</b></button>
+            <button type="button" class="editor-btn" title="Itálico" onclick="execRichCmd(\''.$targetId.'\', \'italic\')"><i>I</i></button>
+            <button type="button" class="editor-btn" title="Sublinhado" onclick="execRichCmd(\''.$targetId.'\', \'underline\')"><u>U</u></button>
+            <span class="toolbar-sep"></span>
+            <button type="button" class="editor-btn" title="Título H2" onclick="execRichBlock(\''.$targetId.'\', \'H2\')">H2</button>
+            <button type="button" class="editor-btn" title="Subtítulo H3" onclick="execRichBlock(\''.$targetId.'\', \'H3\')">H3</button>
+            <button type="button" class="editor-btn" title="Parágrafo" onclick="execRichBlock(\''.$targetId.'\', \'P\')">P</button>
+            <span class="toolbar-sep"></span>
+            <button type="button" class="editor-btn" title="Lista com marcadores" onclick="execRichCmd(\''.$targetId.'\', \'insertUnorderedList\')"><i class="fas fa-list-ul"></i></button>
+            <button type="button" class="editor-btn" title="Lista numerada" onclick="execRichCmd(\''.$targetId.'\', \'insertOrderedList\')"><i class="fas fa-list-ol"></i></button>
+            <span class="toolbar-sep"></span>
+            <button type="button" class="editor-btn" title="Alinhar à esquerda" onclick="execRichCmd(\''.$targetId.'\', \'justifyLeft\')"><i class="fas fa-align-left"></i></button>
+            <button type="button" class="editor-btn" title="Centralizar" onclick="execRichCmd(\''.$targetId.'\', \'justifyCenter\')"><i class="fas fa-align-center"></i></button>
+            <button type="button" class="editor-btn" title="Justificar" onclick="execRichCmd(\''.$targetId.'\', \'justifyFull\')"><i class="fas fa-align-justify"></i></button>
+            <span class="toolbar-sep"></span>
+            <button type="button" class="editor-btn" title="Quebra de linha" onclick="insertTagAtCursor(\''.$targetId.'\', \'<br>\')">BR</button>
+            <button type="button" class="editor-btn" title="Limpar formatação" onclick="execRichCmd(\''.$targetId.'\', \'removeFormat\')"><i class="fas fa-eraser"></i></button>
+            <button type="button" class="editor-btn editor-mode-btn" id="modeBtn_'.$targetId.'" onclick="toggleEditorMode(\''.$targetId.'\')" title="Alternar entre Editor Visual e Código HTML" style="margin-left:auto;">
+                <i class="fas fa-code"></i> HTML
+            </button>
           </div>';
+    if ($placeholderGroup !== '' && !empty($placeholders[$placeholderGroup]['Geral'])) {
+        echo '<div class="placeholder-bar">
+                <span class="placeholder-bar-label"><i class="fas fa-tags"></i> Variáveis (clique para inserir):</span>
+                <div class="placeholder-chips">';
+        foreach ($placeholders[$placeholderGroup]['Geral'] as $tag) {
+            $safeTag = htmlspecialchars($tag, ENT_QUOTES);
+            echo '<button type="button" class="placeholder-chip" onclick="insertTagAtCursor(\''.$targetId.'\', \''.$safeTag.'\')" title="Inserir '.$safeTag.'">'.$safeTag.'</button>';
+        }
+        echo '</div></div>';
+    }
+    echo '<div id="visual_'.$targetId.'" class="rich-visual-box" contenteditable="true" spellcheck="true"></div>';
+    echo '</div>';
 }
 ?>
 
@@ -354,8 +395,8 @@ function renderToolbar($targetId) {
             <div class="section-block">
                 <h4 class="section-title"><i class="fas fa-file-signature"></i> Contrato de Matrícula (Geral)</h4>
                 <div class="form-group">
-                    <?php renderToolbar('enrollmentContractText'); ?>
-                    <textarea id="enrollmentContractText" name="enrollmentContractText" class="form-control has-toolbar" style="height: 300px;"><?php echo htmlspecialchars($settings['enrollmentContractText']); ?></textarea>
+                    <?php renderToolbar('enrollmentContractText', 'contract'); ?>
+                    <textarea id="enrollmentContractText" name="enrollmentContractText" class="form-control has-toolbar rich-source-textarea" style="height: 300px; display:none;"><?php echo htmlspecialchars($settings['enrollmentContractText']); ?></textarea>
                 </div>
             </div>
 
@@ -364,16 +405,16 @@ function renderToolbar($targetId) {
                 <div class="settings-grid">
                     <div class="span-2">
                         <div class="form-group">
-                            <label style="font-weight:bold; color:#27ae60;">Para Alunos Maiores (+18)</label>
-                            <?php renderToolbar('term_text_adult'); ?>
-                            <textarea id="term_text_adult" name="term_text_adult" class="form-control has-toolbar" style="height: 200px;"><?php echo htmlspecialchars($settings['term_text_adult'] ?? ''); ?></textarea>
+                            <label style="font-weight:bold; color:#15803d;">Para Alunos Maiores (+18)</label>
+                            <?php renderToolbar('term_text_adult', 'contract'); ?>
+                            <textarea id="term_text_adult" name="term_text_adult" class="form-control has-toolbar rich-source-textarea" style="height: 220px; display:none;"><?php echo htmlspecialchars($settings['term_text_adult'] ?? ''); ?></textarea>
                         </div>
                     </div>
                     <div class="span-2">
                         <div class="form-group">
-                            <label style="font-weight:bold; color:#e67e22;">Para Alunos Menores (-18)</label>
-                            <?php renderToolbar('term_text_minor'); ?>
-                            <textarea id="term_text_minor" name="term_text_minor" class="form-control has-toolbar" style="height: 200px;"><?php echo htmlspecialchars($settings['term_text_minor'] ?? ''); ?></textarea>
+                            <label style="font-weight:bold; color:#b45309;">Para Alunos Menores (-18)</label>
+                            <?php renderToolbar('term_text_minor', 'contract'); ?>
+                            <textarea id="term_text_minor" name="term_text_minor" class="form-control has-toolbar rich-source-textarea" style="height: 220px; display:none;"><?php echo htmlspecialchars($settings['term_text_minor'] ?? ''); ?></textarea>
                         </div>
                     </div>
                 </div>
@@ -385,8 +426,8 @@ function renderToolbar($targetId) {
                     <div class="span-2">
                         <div class="form-group">
                             <label>Texto Padrão</label>
-                            <?php renderToolbar('certificate_template_text'); ?>
-                            <textarea id="certificate_template_text" name="certificate_template_text" class="form-control has-toolbar" style="height:150px;"><?php echo htmlspecialchars($settings['certificate_template_text']); ?></textarea>
+                            <?php renderToolbar('certificate_template_text', 'certificate'); ?>
+                            <textarea id="certificate_template_text" name="certificate_template_text" class="form-control has-toolbar rich-source-textarea" style="height:180px; display:none;"><?php echo htmlspecialchars($settings['certificate_template_text']); ?></textarea>
                         </div>
                     </div>
                     <div class="span-2">
@@ -847,8 +888,75 @@ function togglePaymentGateway(gateway) {
     }
 }
 
+function isVisualMode(elementId) {
+    var vis = document.getElementById('visual_' + elementId);
+    return vis && vis.style.display !== 'none';
+}
+
+function syncVisualToTextarea(elementId) {
+    var vis = document.getElementById('visual_' + elementId);
+    var ta = document.getElementById(elementId);
+    if (vis && ta && vis.style.display !== 'none') {
+        ta.value = vis.innerHTML;
+    }
+}
+
+function toggleEditorMode(elementId) {
+    var vis = document.getElementById('visual_' + elementId);
+    var ta = document.getElementById(elementId);
+    var btn = document.getElementById('modeBtn_' + elementId);
+    if (!vis || !ta) return;
+
+    if (vis.style.display !== 'none') {
+        ta.value = vis.innerHTML;
+        vis.style.display = 'none';
+        ta.style.display = 'block';
+        if (btn) btn.innerHTML = '<i class="fas fa-eye"></i> Visual';
+    } else {
+        vis.innerHTML = ta.value;
+        ta.style.display = 'none';
+        vis.style.display = 'block';
+        if (btn) btn.innerHTML = '<i class="fas fa-code"></i> HTML';
+    }
+}
+
+function execRichCmd(elementId, cmd) {
+    var vis = document.getElementById('visual_' + elementId);
+    if (isVisualMode(elementId)) {
+        vis.focus();
+        document.execCommand(cmd, false, null);
+        syncVisualToTextarea(elementId);
+        return;
+    }
+    var map = { bold: ['<b>','</b>'], italic: ['<i>','</i>'], underline: ['<u>','</u>'], insertUnorderedList: ['<ul><li>','</li></ul>'], insertOrderedList: ['<ol><li>','</li></ol>'] };
+    if (map[cmd]) wrapText(elementId, map[cmd][0], map[cmd][1]);
+}
+
+function execRichBlock(elementId, tag) {
+    var vis = document.getElementById('visual_' + elementId);
+    if (isVisualMode(elementId)) {
+        vis.focus();
+        document.execCommand('formatBlock', false, '<' + tag + '>');
+        syncVisualToTextarea(elementId);
+        return;
+    }
+    var low = tag.toLowerCase();
+    wrapText(elementId, '<' + low + '>', '</' + low + '>');
+}
+
 function insertTagAtCursor(elementId, textToInsert) {
+    var vis = document.getElementById('visual_' + elementId);
     var el = document.getElementById(elementId);
+    if (isVisualMode(elementId)) {
+        vis.focus();
+        if (textToInsert === '<br>') {
+            document.execCommand('insertHTML', false, '<br>');
+        } else {
+            document.execCommand('insertText', false, textToInsert);
+        }
+        syncVisualToTextarea(elementId);
+        return;
+    }
     var startPos = el.selectionStart; var endPos = el.selectionEnd; var text = el.value;
     el.value = text.substring(0, startPos) + textToInsert + text.substring(endPos, text.length);
     el.focus(); el.selectionStart = startPos + textToInsert.length; el.selectionEnd = startPos + textToInsert.length;
@@ -867,6 +975,33 @@ function wrapText(elementId, tagStart, tagEnd) {
         el.selectionStart = el.selectionStart - tagEnd.length; el.selectionEnd = el.selectionStart;
     }
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll('.rich-editor-shell').forEach(function(shell) {
+        var tid = shell.getAttribute('data-target');
+        var vis = document.getElementById('visual_' + tid);
+        var ta = document.getElementById(tid);
+        if (!vis || !ta) return;
+        // Move textarea right inside the shell under the visual box
+        shell.appendChild(ta);
+        vis.innerHTML = ta.value;
+        if (!ta.classList.contains('rich-source-textarea')) {
+            ta.style.display = 'none';
+        }
+        vis.addEventListener('input', function() {
+            ta.value = vis.innerHTML;
+        });
+    });
+
+    var mainForm = document.querySelector('form[method="POST"]');
+    if (mainForm) {
+        mainForm.addEventListener('submit', function() {
+            document.querySelectorAll('.rich-editor-shell').forEach(function(shell) {
+                syncVisualToTextarea(shell.getAttribute('data-target'));
+            });
+        });
+    }
+});
 
 // Funções de Modal e Migração
 function openRenewModal() { document.getElementById('renewConfirmModal').style.display = 'flex'; }
@@ -1315,6 +1450,152 @@ function submitFinCatAction(action, id) {
     .updater-btn-secondary { background: #e2e8f0; color: #334155; }
     .updater-btn-outline { background: #ffffff; color: #2563eb; border: 1px solid #cbd5e1; }
     .updater-btn-muted { background: #cbd5e1; color: #475569; }
+
+    /* /ui-skills Alignment & Modern Rich Editor */
+    .settings-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        background: #ffffff;
+        padding: 10px 12px;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        margin-bottom: 18px;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .settings-tab-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 9px 15px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #475569;
+        font-size: 0.88rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s ease;
+    }
+    .settings-tab-link:hover { background: #f1f5f9; color: #0f172a; }
+    .settings-tab-link.active { background: #2563eb; color: #ffffff; box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25); }
+    .section-block {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 22px 24px;
+        margin-bottom: 18px;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .section-title {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: #0f172a;
+        margin: 0 0 16px 0;
+        padding-bottom: 10px;
+        border-bottom: 1px solid #f1f5f9;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .section-title i { color: #2563eb; }
+    .form-control {
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 9px 12px;
+        font-size: 0.9rem;
+        color: #0f172a;
+        background: #ffffff;
+        transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .form-control:focus {
+        outline: none;
+        border-color: #2563eb;
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    .btn-save.btn-primary {
+        background: #2563eb;
+        color: #ffffff;
+        border: none;
+        border-radius: 8px;
+        padding: 10px 20px;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .btn-save.btn-primary:hover { filter: brightness(0.94); }
+    .rich-editor-shell {
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        overflow: hidden;
+        background: #ffffff;
+    }
+    .editor-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        padding: 8px 10px;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+    }
+    .editor-btn {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        color: #334155;
+        border-radius: 6px;
+        padding: 5px 9px;
+        font-size: 0.8rem;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+    }
+    .editor-btn:hover { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+    .toolbar-sep { width: 1px; height: 20px; background: #cbd5e1; margin: 0 4px; }
+    .placeholder-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 10px;
+        background: #f1f5f9;
+        border-bottom: 1px solid #e2e8f0;
+    }
+    .placeholder-bar-label { font-size: 0.76rem; font-weight: 700; color: #475569; margin-right: 4px; }
+    .placeholder-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .placeholder-chip {
+        background: #ffffff;
+        border: 1px solid #bfdbfe;
+        color: #1d4ed8;
+        font-family: monospace;
+        font-size: 0.74rem;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+    }
+    .placeholder-chip:hover { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+    .rich-visual-box {
+        min-height: 200px;
+        max-height: 420px;
+        overflow-y: auto;
+        padding: 14px 16px;
+        font-size: 0.92rem;
+        line-height: 1.6;
+        color: #0f172a;
+        outline: none;
+    }
+    .rich-visual-box:focus { background: #fcfdff; }
+    .rich-editor-shell textarea.has-toolbar {
+        border: none !important;
+        border-radius: 0 !important;
+        font-family: monospace;
+        font-size: 0.84rem;
+        box-shadow: none !important;
+    }
 </style>
 
 <?php include '../includes/admin_footer.php'; ?>
