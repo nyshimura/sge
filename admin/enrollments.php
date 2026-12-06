@@ -286,7 +286,7 @@ function buildEnrollQueryUrl($overrides = []) {
     <div class="card-box" style="padding: 0; overflow: hidden; margin-bottom: 18px; border-left: 4px solid #16a34a;">
         <div style="padding: 12px 18px; background: #f0fdf4; border-bottom: 1px solid #bbf7d0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <strong style="color:#166534;"><i class="fas fa-user-plus"></i> Alunos sem matrícula (<?php echo count($unenrolledStudents); ?>)</strong>
-            <small style="color:#15803d;">Clique em "Atribuir Turma" para matricular o aluno</small>
+            <small style="color:#15803d;">Pode ser um aluno pendente de turma ou responsável cadastrado como aluno — use "Atribuir Turma" ou "Editar Perfil".</small>
         </div>
         <div class="table-responsive">
             <table class="custom-table">
@@ -304,7 +304,10 @@ function buildEnrollQueryUrl($overrides = []) {
                             <td style="font-size:0.84rem; color:#64748b;">
                                 <?php echo !empty($us['created_at']) ? date('d/m/Y', strtotime($us['created_at'])) : '-'; ?>
                             </td>
-                            <td style="text-align:right;">
+                            <td style="text-align:right; white-space:nowrap;">
+                                <a href="user_form.php?id=<?php echo (int)$us['id']; ?>" class="btn-save" style="background:#f1f5f9; color:#334155; padding:6px 10px; font-size:0.82rem; text-decoration:none; display:inline-flex; align-items:center; gap:5px; margin-right:6px;" title="Ver ou corrigir perfil (ex: alterar para Responsável)">
+                                    <i class="fas fa-user-edit"></i> Editar Perfil
+                                </a>
                                 <a href="enrollment_form.php?sid=<?php echo (int)$us['id']; ?>" class="btn-save btn-primary" style="background:#16a34a; padding:6px 12px; font-size:0.82rem; text-decoration:none; display:inline-flex; align-items:center; gap:5px;">
                                     <i class="fas fa-plus"></i> Atribuir Turma
                                 </a>
