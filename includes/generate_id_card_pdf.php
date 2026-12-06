@@ -107,16 +107,17 @@ $profileTemp = null;
 if (!empty($data['profilePicture'])) {
     $profileTemp = base64ToTempFile($data['profilePicture'], 'prof_');
 }
-// Fallback para Iniciais (ui-avatars ou GD local) se não houver foto raster válida
+// Fallback para avatar DiceBear em PNG (mesmo personagem do perfil) se não houver foto raster válida
 if (!$profileTemp) {
-    $avatarUrl = "https://ui-avatars.com/api/?name=" . urlencode($data['firstName']) . "&background=random&size=140&color=fff&format=png";
+    $seedName = trim($data['firstName'] . ' ' . ($data['lastName'] ?? ''));
+    $avatarUrl = "https://api.dicebear.com/9.x/adventurer/png?seed=" . urlencode($seedName) . "&size=256&backgroundColor=f1f5f9";
     $avatarData = false;
     
     if (function_exists('curl_init')) {
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $avatarUrl);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 5);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         curl_setopt($ch, CURLOPT_USERAGENT, 'SGE-System');
         $avatarData = curl_exec($ch);
@@ -124,7 +125,7 @@ if (!$profileTemp) {
     }
     
     if (!$avatarData) {
-        $opts = ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false], 'http' => ['timeout' => 4]];
+        $opts = ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false], 'http' => ['timeout' => 5]];
         $ctx = stream_context_create($opts);
         $avatarData = @file_get_contents($avatarUrl, false, $ctx);
     }
@@ -132,9 +133,16 @@ if (!$profileTemp) {
     if ($avatarData && function_exists('imagecreatefromstring')) {
         $imAv = @imagecreatefromstring($avatarData);
         if ($imAv) {
-            imageinterlace($imAv, false);
+            $wAv = imagesx($imAv);
+            $hAv = imagesy($imAv);
+            $outAv = imagecreatetruecolor($wAv, $hAv);
+            $bgWhite = imagecolorallocate($outAv, 241, 245, 249);
+            imagefilledrectangle($outAv, 0, 0, $wAv - 1, $hAv - 1, $bgWhite);
+            imagecopy($outAv, $imAv, 0, 0, 0, 0, $wAv, $hAv);
+            imageinterlace($outAv, false);
             $profileTemp = sys_get_temp_dir() . '/prof_' . uniqid() . '.png';
-            imagepng($imAv, $profileTemp);
+            imagepng($outAv, $profileTemp);
+            imagedestroy($outAv);
             imagedestroy($imAv);
         }
     }
