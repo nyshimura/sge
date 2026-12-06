@@ -629,42 +629,68 @@ function renderToolbar($targetId) {
 </div>
 
 <div id="migrationModal" class="modal-overlay" style="display: none; align-items: center; justify-content: center; z-index: 10000;">
-    <div class="modal-card" style="width: 600px; max-width: 90%; background: #2d3436; color: #dfe6e9; border: none; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
-        
-        <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 15px; border-bottom: 1px solid #636e72;">
-            <h3 style="margin: 0; color: #00cec9; font-family: monospace;">
-                <i class="fas fa-terminal"></i> System Updater
-            </h3>
-            <button type="button" onclick="closeMigrationModal()" style="background: none; border: none; color: #ff7675; font-size: 1.2rem; cursor: pointer;">
+    <div class="modal-card updater-modal-card">
+        <div class="updater-header">
+            <div style="display: flex; align-items: center; gap: 12px;">
+                <div class="updater-icon-badge">
+                    <i class="fas fa-sync-alt" id="updaterHeaderIcon"></i>
+                </div>
+                <div>
+                    <h3 style="margin: 0; font-size: 1.1rem; font-weight: 700; color: #0f172a;">Atualização do Sistema</h3>
+                    <p style="margin: 2px 0 0 0; font-size: 0.8rem; color: #64748b;">Sincronização de arquivos e banco de dados</p>
+                </div>
+            </div>
+            <button type="button" id="btnCloseUpdaterTop" onclick="closeMigrationModal()" class="updater-close-btn" title="Fechar">
                 <i class="fas fa-times"></i>
             </button>
         </div>
 
-        <div id="migrationContent" style="height: 250px; overflow-y: auto; padding: 15px; font-family: 'Courier New', monospace; font-size: 0.9rem; line-height: 1.5; background: #1e272e;">
-            <div style="text-align: center; margin-top: 80px; color: #b2bec3;">
-                Clique em "Verificar Agora" para iniciar.
+        <div class="updater-version-bar">
+            <div class="updater-version-box">
+                <span class="updater-version-label">Versão Local</span>
+                <strong id="updaterLocalVersion" class="updater-version-value">—</strong>
+            </div>
+            <div class="updater-version-arrow">
+                <i class="fas fa-arrow-right"></i>
+            </div>
+            <div class="updater-version-box">
+                <span class="updater-version-label">Versão GitHub</span>
+                <strong id="updaterRemoteVersion" class="updater-version-value">—</strong>
+            </div>
+            <div style="margin-left: auto;">
+                <span id="updaterStatusPill" class="updater-status-pill status-idle">Aguardando</span>
             </div>
         </div>
 
-        <div id="securityCheckArea" style="display: none; background: #2d3436; border-top: 1px solid #636e72; padding: 15px;">
-            <div style="background: #d63031; color: white; padding: 10px; border-radius: 4px; font-size: 0.85rem; margin-bottom: 10px; border-left: 5px solid #ff7675;">
-                <i class="fas fa-exclamation-triangle"></i> <strong>RECOMENDAÇÃO CRÍTICA:</strong><br>
-                Antes de continuar, faça um <strong>BACKUP COMPLETO</strong> (Arquivos + Banco de Dados).<br>
-                O processo é irreversível.
+        <div id="migrationStatusBanner" class="updater-banner" style="display: none;"></div>
+
+        <div id="migrationContent" class="updater-log-box">
+            <div class="updater-empty-state">
+                <i class="fas fa-cloud-download-alt"></i>
+                <span>Clique em "Verificar Agora" para buscar atualizações.</span>
             </div>
-            
-            <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; color: #dfe6e9; font-weight: bold; font-size: 0.9rem; user-select: none;">
-                <input type="checkbox" id="chkConfirmUpdate" onchange="toggleInstallButton()" style="width: 18px; height: 18px;">
-                <span>Li o aviso e desejo atualizar o sistema.</span>
+        </div>
+
+        <div id="securityCheckArea" class="updater-security-box" style="display: none;">
+            <div class="updater-warning-alert">
+                <i class="fas fa-exclamation-triangle"></i>
+                <div>
+                    <strong>Recomendação crítica antes de atualizar:</strong>
+                    <span>Faça um backup completo (arquivos + banco de dados). O processo altera arquivos do sistema.</span>
+                </div>
+            </div>
+
+            <label class="updater-confirm-check">
+                <input type="checkbox" id="chkConfirmUpdate" onchange="toggleInstallButton()">
+                <span>Li o aviso e desejo atualizar o sistema agora.</span>
             </label>
         </div>
 
-        <div class="modal-footer" style="padding: 15px; border-top: 1px solid #636e72; display: flex; justify-content: flex-end; gap: 10px; background: #2d3436; border-bottom-left-radius: 8px; border-bottom-right-radius: 8px;">
-            <button type="button" onclick="closeMigrationModal()" class="btn-secondary" style="background: #636e72; color: white; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer;">
+        <div class="updater-footer">
+            <button type="button" id="btnCloseUpdater" onclick="closeMigrationModal()" class="updater-btn updater-btn-secondary">
                 Fechar
             </button>
-
-            <button type="button" id="btnAction" onclick="checkUpdate()" style="background: #0984e3; color: white; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer; font-weight: bold;">
+            <button type="button" id="btnAction" onclick="checkUpdate()" class="updater-btn updater-btn-primary">
                 <i class="fas fa-search"></i> Verificar Agora
             </button>
         </div>
@@ -776,156 +802,200 @@ function confirmRenewSubmission() {
     form.submit();
 }
 
-// --- JS DE ATUALIZAÇÃO (COM TRAVA DE SEGURANÇA) ---
-let updateState = 'check'; // 'check' ou 'install'
+// --- JS DE ATUALIZAÇÃO (COM IDENTIDADE VISUAL SGE E STATUS CLARO) ---
+let updateState = 'check'; // 'check' | 'install' | 'done'
+let isUpdatingNow = false;
+
+function setUpdaterStatus(label, pillClass, spinIcon = false) {
+    const pill = document.getElementById('updaterStatusPill');
+    const icon = document.getElementById('updaterHeaderIcon');
+    if (pill) {
+        pill.textContent = label;
+        pill.className = 'updater-status-pill ' + pillClass;
+    }
+    if (icon) {
+        icon.classList.toggle('fa-spin', !!spinIcon);
+    }
+}
+
+function showUpdaterBanner(type, title, subtitle) {
+    const banner = document.getElementById('migrationStatusBanner');
+    if (!banner) return;
+    const iconMap = {
+        success: 'fa-check-circle',
+        info: 'fa-info-circle',
+        warning: 'fa-exclamation-circle',
+        error: 'fa-times-circle'
+    };
+    banner.className = 'updater-banner updater-banner-' + type;
+    banner.innerHTML = `
+        <i class="fas ${iconMap[type] || 'fa-info-circle'}"></i>
+        <div>
+            <strong>${title}</strong>
+            ${subtitle ? `<span>${subtitle}</span>` : ''}
+        </div>
+    `;
+    banner.style.display = 'flex';
+}
+
+function hideUpdaterBanner() {
+    const banner = document.getElementById('migrationStatusBanner');
+    if (banner) banner.style.display = 'none';
+}
+
+function setActionButton(html, variantClass, disabled, clickHandler) {
+    const btnAction = document.getElementById('btnAction');
+    if (!btnAction) return;
+    btnAction.style.display = 'inline-flex';
+    btnAction.className = 'updater-btn ' + variantClass;
+    btnAction.innerHTML = html;
+    btnAction.disabled = !!disabled;
+    btnAction.onclick = clickHandler || null;
+}
 
 function openMigrationModal(action) {
     const modal = document.getElementById('migrationModal');
     const content = document.getElementById('migrationContent');
-    const btnAction = document.getElementById('btnAction');
     const secArea = document.getElementById('securityCheckArea');
     const chk = document.getElementById('chkConfirmUpdate');
-    
+
     modal.style.display = 'flex';
-    
-    // Reseta estado visual
     updateState = 'check';
-    secArea.style.display = 'none'; // Esconde alerta
-    chk.checked = false; // Desmarca checkbox
-    
-    btnAction.style.display = 'inline-block';
-    btnAction.disabled = false;
-    btnAction.innerHTML = '<i class="fas fa-search"></i> Verificar Agora';
-    btnAction.style.backgroundColor = '#0984e3'; // Azul
-    btnAction.style.cursor = 'pointer';
-    btnAction.onclick = checkUpdate; 
+    isUpdatingNow = false;
+    secArea.style.display = 'none';
+    chk.checked = false;
+    hideUpdaterBanner();
+
+    document.getElementById('updaterLocalVersion').textContent = '—';
+    document.getElementById('updaterRemoteVersion').textContent = '—';
+    setUpdaterStatus('Aguardando', 'status-idle', false);
+    setActionButton('<i class="fas fa-search"></i> Verificar Agora', 'updater-btn-primary', false, checkUpdate);
 
     if (action === 'check_db') {
         checkUpdate();
     } else {
-        content.innerHTML = '<div style="text-align: center; margin-top: 80px; color: #b2bec3;">Clique no botão abaixo para buscar atualizações.</div>';
+        content.innerHTML = '<div class="updater-empty-state"><i class="fas fa-cloud-download-alt"></i><span>Clique em "Verificar Agora" para buscar atualizações.</span></div>';
     }
 }
 
 function toggleInstallButton() {
     const chk = document.getElementById('chkConfirmUpdate');
-    const btnAction = document.getElementById('btnAction');
-    
-    // Só libera se estiver no modo de instalação E o checkbox estiver marcado
     if (updateState === 'install') {
         if (chk.checked) {
-            btnAction.disabled = false;
-            btnAction.style.backgroundColor = '#00b894'; // Verde
-            btnAction.style.cursor = 'pointer';
-            btnAction.innerHTML = '<i class="fas fa-download"></i> Instalar Atualização';
+            setActionButton('<i class="fas fa-download"></i> Instalar Atualização', 'updater-btn-success', false, runRealUpdate);
         } else {
-            btnAction.disabled = true;
-            btnAction.style.backgroundColor = '#b2bec3'; // Cinza apagado
-            btnAction.style.cursor = 'not-allowed';
-            btnAction.innerHTML = '<i class="fas fa-lock"></i> Confirme o Backup';
+            setActionButton('<i class="fas fa-lock"></i> Confirme o Backup', 'updater-btn-muted', true, runRealUpdate);
         }
     }
 }
 
 function checkUpdate() {
     const content = document.getElementById('migrationContent');
-    const btnAction = document.getElementById('btnAction');
     const secArea = document.getElementById('securityCheckArea');
-    
-    btnAction.disabled = true;
-    btnAction.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Verificando...';
-    content.innerHTML = '<div style="text-align: center; margin-top: 80px; color: #00cec9;"><i class="fas fa-circle-notch fa-spin fa-3x"></i><br><br>Consultando GitHub...</div>';
+
+    hideUpdaterBanner();
+    secArea.style.display = 'none';
+    setUpdaterStatus('Verificando...', 'status-running', true);
+    setActionButton('<i class="fas fa-spinner fa-spin"></i> Verificando...', 'updater-btn-primary', true, null);
+    content.innerHTML = '<div class="updater-empty-state"><i class="fas fa-circle-notch fa-spin" style="color:#2563eb;"></i><span>Consultando repositório no GitHub...</span></div>';
 
     fetch('../libs/auto_migrate.php?action=check')
     .then(response => response.json())
     .then(data => {
+        document.getElementById('updaterLocalVersion').textContent = data.version_local || '—';
+        document.getElementById('updaterRemoteVersion').textContent = data.version_remote || '—';
         renderLogs(data, content);
-        
+
         if (data.update_available === true) {
-            // MODO INSTALAÇÃO
             updateState = 'install';
-            secArea.style.display = 'block'; // Mostra o alerta e checkbox
-            
-            // Trava o botão imediatamente
-            btnAction.onclick = runRealUpdate;
-            toggleInstallButton(); // Chama a função para aplicar o estilo bloqueado
-            
+            secArea.style.display = 'block';
+            setUpdaterStatus('Atualização Disponível', 'status-warning', false);
+            showUpdaterBanner('info', 'Nova versão disponível!', `Versão ${data.version_remote} pronta para instalação.`);
+            toggleInstallButton();
         } else {
-            // TUDO EM DIA
-            btnAction.disabled = false;
-            btnAction.innerHTML = '<i class="fas fa-check"></i> Tudo em dia';
-            btnAction.style.backgroundColor = '#636e72'; 
+            updateState = 'done';
+            setUpdaterStatus('Atualizado', 'status-success', false);
+            showUpdaterBanner('success', 'Tudo em dia!', `O sistema já está na versão mais recente (${data.version_local || 'atual'}).`);
+            setActionButton('<i class="fas fa-sync-alt"></i> Verificar Novamente', 'updater-btn-outline', false, checkUpdate);
         }
     })
     .catch(error => {
-        content.innerHTML = `<div style="color: #ff7675;">Erro: ${error}</div>`;
-        btnAction.disabled = false;
-        btnAction.innerHTML = 'Tentar Novamente';
+        setUpdaterStatus('Erro', 'status-error', false);
+        showUpdaterBanner('error', 'Falha ao consultar atualizações', String(error));
+        content.innerHTML = `<div class="updater-log-row log-error"><i class="fas fa-times-circle"></i><span>Erro de comunicação: ${error}</span></div>`;
+        setActionButton('<i class="fas fa-redo"></i> Tentar Novamente', 'updater-btn-primary', false, checkUpdate);
     });
 }
 
 function runRealUpdate() {
     const content = document.getElementById('migrationContent');
-    const btnAction = document.getElementById('btnAction');
     const secArea = document.getElementById('securityCheckArea');
-    
-    // Segurança extra (embora o botão já devesse estar bloqueado)
     const chk = document.getElementById('chkConfirmUpdate');
     if (!chk.checked) return;
 
-    btnAction.disabled = true;
-    btnAction.innerHTML = '<i class="fas fa-cog fa-spin"></i> Instalando...';
-    
-    // Esconde a área de segurança para limpar a tela
+    isUpdatingNow = true;
     secArea.style.display = 'none';
-    
-    content.innerHTML += '<div style="color: #ffeaa7; margin-top: 10px; border-top: 1px dashed #555; padding-top: 10px;">--- Iniciando Instalação ---</div>';
+    setUpdaterStatus('Instalando...', 'status-running', true);
+    showUpdaterBanner('info', 'Atualização em andamento...', 'Baixando arquivos e executando migrações. Não feche esta janela.');
+    setActionButton('<i class="fas fa-cog fa-spin"></i> Instalando...', 'updater-btn-primary', true, null);
+
+    content.innerHTML += '<div class="updater-log-divider">Iniciando instalação da atualização</div>';
     content.scrollTop = content.scrollHeight;
 
     fetch('../libs/auto_migrate.php?action=perform_update')
     .then(response => response.json())
     .then(data => {
+        isUpdatingNow = false;
+        if (data.version_local) {
+            document.getElementById('updaterLocalVersion').textContent = data.version_local;
+        }
         renderLogs(data, content);
-        
-        btnAction.innerHTML = '<i class="fas fa-check-double"></i> Concluído';
-        btnAction.style.backgroundColor = '#636e72';
+
+        if (data.success === true) {
+            updateState = 'done';
+            setUpdaterStatus('Concluído ✓', 'status-success', false);
+            showUpdaterBanner(
+                'success',
+                'Atualização concluída com sucesso!',
+                `Sistema atualizado para a versão ${data.version_local || data.version_remote || 'atual'}. Recarregue a página para aplicar as novidades.`
+            );
+            setActionButton('<i class="fas fa-redo"></i> Recarregar Página', 'updater-btn-success', false, () => window.location.reload());
+        } else {
+            setUpdaterStatus('Falhou', 'status-error', false);
+            showUpdaterBanner('error', 'A atualização não foi concluída', 'Verifique os detalhes abaixo antes de tentar novamente.');
+            setActionButton('<i class="fas fa-redo"></i> Tentar Novamente', 'updater-btn-primary', false, checkUpdate);
+        }
     })
     .catch(error => {
-        content.innerHTML += `<div style="color: #ff7675;">Erro fatal: ${error}</div>`;
-        btnAction.disabled = false;
-        btnAction.innerHTML = 'Erro. Tentar de novo?';
+        isUpdatingNow = false;
+        setUpdaterStatus('Erro', 'status-error', false);
+        showUpdaterBanner('error', 'Erro fatal durante a atualização', String(error));
+        content.innerHTML += `<div class="updater-log-row log-error"><i class="fas fa-times-circle"></i><span>Erro fatal: ${error}</span></div>`;
+        setActionButton('<i class="fas fa-redo"></i> Tentar Novamente', 'updater-btn-primary', false, checkUpdate);
     });
 }
 
 function renderLogs(data, content) {
-    // Se for a primeira renderização (check), limpa a tela. Se for update, adiciona.
-    if (updateState === 'check') content.innerHTML = ''; 
-    
-    // Cabeçalho de Versão (Só mostra no check)
-    if (updateState === 'check') {
-        content.innerHTML += `<div style="margin-bottom: 10px; border-bottom: 1px dashed #555; padding-bottom: 5px; font-weight: bold;">
-            Versão Local: <span style="color: #fab1a0">${data.version_local}</span> <br>
-            Versão GitHub: <span style="color: #55efc4">${data.version_remote}</span>
-        </div>`;
-    }
+    if (updateState === 'check') content.innerHTML = '';
 
     if (data.logs && data.logs.length > 0) {
         data.logs.forEach(log => {
-            let color = '#dfe6e9';
-            let icon = '•';
-            if (log.type === 'success') { color = '#55efc4'; icon = '✓'; }
-            if (log.type === 'error')   { color = '#ff7675'; icon = '✗'; }
-            if (log.type === 'warning') { color = '#ffeaa7'; icon = '!'; }
-            
-            content.innerHTML += `<div style="color: ${color}; margin-bottom: 3px; font-family: monospace;">
-                <span style="opacity:0.7; margin-right:5px;">${icon}</span> ${log.msg}
-            </div>`;
+            let cls = 'log-info';
+            let icon = 'fa-circle';
+            if (log.type === 'success') { cls = 'log-success'; icon = 'fa-check-circle'; }
+            if (log.type === 'error')   { cls = 'log-error'; icon = 'fa-times-circle'; }
+            if (log.type === 'warning') { cls = 'log-warning'; icon = 'fa-exclamation-triangle'; }
+
+            content.innerHTML += `<div class="updater-log-row ${cls}"><i class="fas ${icon}"></i><span>${log.msg}</span></div>`;
         });
     }
     content.scrollTop = content.scrollHeight;
 }
 
-function closeMigrationModal() { document.getElementById('migrationModal').style.display = 'none'; }
+function closeMigrationModal() {
+    if (isUpdatingNow) return;
+    document.getElementById('migrationModal').style.display = 'none';
+}
 </script>
 
 <style>
@@ -945,6 +1015,200 @@ function closeMigrationModal() { document.getElementById('migrationModal').style
     .slider-round:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: white; transition: .4s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
     .switch-label input:checked ~ .slider-round { background-color: #27ae60; }
     .switch-label input:checked ~ .slider-round:before { transform: translateX(18px); }
+
+    /* Estilos do Modal de Atualização (Identidade SGE) */
+    .updater-modal-card {
+        width: 92%;
+        max-width: 620px;
+        background: #ffffff;
+        color: #0f172a;
+        border-radius: 12px;
+        border: 1px solid #e2e8f0;
+        box-shadow: 0 20px 45px rgba(15, 23, 42, 0.18);
+        overflow: hidden;
+        animation: slideDown 0.25s ease-out;
+    }
+    .updater-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 18px 22px;
+        border-bottom: 1px solid #e2e8f0;
+        background: #ffffff;
+    }
+    .updater-icon-badge {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        background: #eff6ff;
+        color: #2563eb;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.1rem;
+        flex-shrink: 0;
+    }
+    .updater-close-btn {
+        background: #f1f5f9;
+        border: none;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        color: #64748b;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 0.15s, color 0.15s;
+    }
+    .updater-close-btn:hover { background: #e2e8f0; color: #0f172a; }
+    .updater-version-bar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 22px;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+        flex-wrap: wrap;
+    }
+    .updater-version-box { display: flex; flex-direction: column; }
+    .updater-version-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; font-weight: 600; }
+    .updater-version-value { font-size: 0.95rem; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .updater-version-arrow { color: #94a3b8; font-size: 0.85rem; }
+    .updater-status-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 700;
+    }
+    .updater-status-pill.status-idle { background: #e2e8f0; color: #475569; }
+    .updater-status-pill.status-running { background: #dbeafe; color: #1d4ed8; }
+    .updater-status-pill.status-warning { background: #fef3c7; color: #b45309; }
+    .updater-status-pill.status-success { background: #dcfce7; color: #15803d; }
+    .updater-status-pill.status-error { background: #fee2e2; color: #b91c1c; }
+
+    .updater-banner {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        margin: 14px 22px 0 22px;
+        padding: 12px 14px;
+        border-radius: 8px;
+        font-size: 0.88rem;
+        line-height: 1.4;
+    }
+    .updater-banner i { font-size: 1.15rem; margin-top: 2px; flex-shrink: 0; }
+    .updater-banner div { display: flex; flex-direction: column; gap: 2px; }
+    .updater-banner span { font-size: 0.82rem; opacity: 0.92; }
+    .updater-banner-success { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+    .updater-banner-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+    .updater-banner-warning { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+    .updater-banner-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+
+    .updater-log-box {
+        height: 230px;
+        overflow-y: auto;
+        margin: 14px 22px;
+        padding: 14px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        font-size: 0.85rem;
+        line-height: 1.5;
+    }
+    .updater-empty-state {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        color: #64748b;
+        text-align: center;
+    }
+    .updater-empty-state i { font-size: 2rem; color: #94a3b8; }
+    .updater-log-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 4px 0;
+        color: #334155;
+        word-break: break-word;
+    }
+    .updater-log-row i { margin-top: 3px; font-size: 0.82rem; flex-shrink: 0; }
+    .updater-log-row.log-success { color: #15803d; }
+    .updater-log-row.log-error { color: #b91c1c; font-weight: 600; }
+    .updater-log-row.log-warning { color: #b45309; }
+    .updater-log-row.log-info i { color: #64748b; font-size: 0.45rem; margin-top: 7px; }
+    .updater-log-divider {
+        margin: 10px 0 6px 0;
+        padding-top: 8px;
+        border-top: 1px dashed #cbd5e1;
+        font-size: 0.78rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #2563eb;
+    }
+
+    .updater-security-box {
+        margin: 0 22px 14px 22px;
+        padding: 14px;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        border-radius: 8px;
+    }
+    .updater-warning-alert {
+        display: flex;
+        gap: 10px;
+        color: #991b1b;
+        font-size: 0.84rem;
+        line-height: 1.4;
+        margin-bottom: 10px;
+    }
+    .updater-warning-alert i { font-size: 1.05rem; margin-top: 2px; flex-shrink: 0; }
+    .updater-warning-alert div { display: flex; flex-direction: column; gap: 2px; }
+    .updater-confirm-check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        color: #7f1d1d;
+        font-weight: 600;
+        font-size: 0.86rem;
+        user-select: none;
+    }
+    .updater-confirm-check input { width: 16px; height: 16px; accent-color: #16a34a; }
+
+    .updater-footer {
+        padding: 14px 22px;
+        border-top: 1px solid #e2e8f0;
+        background: #f8fafc;
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+    }
+    .updater-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 9px 18px;
+        border-radius: 8px;
+        border: none;
+        font-size: 0.88rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: filter 0.15s, opacity 0.15s;
+    }
+    .updater-btn:hover:not(:disabled) { filter: brightness(0.95); }
+    .updater-btn:disabled { cursor: not-allowed; opacity: 0.75; }
+    .updater-btn-primary { background: #2563eb; color: #ffffff; }
+    .updater-btn-success { background: #16a34a; color: #ffffff; }
+    .updater-btn-secondary { background: #e2e8f0; color: #334155; }
+    .updater-btn-outline { background: #ffffff; color: #2563eb; border: 1px solid #cbd5e1; }
+    .updater-btn-muted { background: #cbd5e1; color: #475569; }
 </style>
 
 <?php include '../includes/admin_footer.php'; ?>
