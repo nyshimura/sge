@@ -80,7 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     $stmtPass = $pdo->prepare("UPDATE users SET password_hash = :pass WHERE id = :id");
                     $stmtPass->execute([':pass' => $hash, ':id' => $id]);
                 }
-                
+
                 $msg = '<div style="color:green; margin-bottom:15px; padding: 10px; background: #dff0d8; border-radius: 4px;">Usuário atualizado com sucesso!</div>';
 
             } else {
@@ -109,6 +109,37 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     
                     $msg = '<div style="color:green; margin-bottom:15px; padding: 10px; background: #dff0d8; border-radius: 4px;">Usuário criado com sucesso! <a href="users.php">Voltar para lista</a></div>';
                     $id = $pdo->lastInsertId(); 
+                }
+            }
+
+            // Se o perfil salvo for Responsável, sincroniza os alunos vinculados selecionados
+            if (!empty($id) && $role === 'guardian' && isset($_POST['guardian_links_submitted'])) {
+                $selectedKids = array_values(array_unique(array_filter(
+                    array_map('intval', $_POST['linked_student_ids'] ?? []),
+                    fn($sid) => $sid > 0 && $sid !== (int)$id
+                )));
+
+                if (empty($selectedKids)) {
+                    $pdo->prepare("UPDATE users SET guardian_user_id = NULL WHERE role = 'student' AND guardian_user_id = ?")
+                        ->execute([(int)$id]);
+                } else {
+                    $ph = implode(',', array_fill(0, count($selectedKids), '?'));
+                    $pdo->prepare("UPDATE users SET guardian_user_id = NULL WHERE role = 'student' AND guardian_user_id = ? AND id NOT IN ($ph)")
+                        ->execute(array_merge([(int)$id], $selectedKids));
+
+                    $gFullName = trim($firstName . ' ' . $lastName);
+                    $updKid = $pdo->prepare("
+                        UPDATE users
+                        SET guardian_user_id = ?,
+                            guardianName = COALESCE(NULLIF(guardianName, ''), ?),
+                            guardianEmail = COALESCE(NULLIF(guardianEmail, ''), ?),
+                            guardianCPF = COALESCE(NULLIF(guardianCPF, ''), ?),
+                            guardianPhone = COALESCE(NULLIF(guardianPhone, ''), ?)
+                        WHERE id = ? AND role = 'student'
+                    ");
+                    foreach ($selectedKids as $sid) {
+                        $updKid->execute([(int)$id, $gFullName, $email, $cpf, $phone, $sid]);
+                    }
                 }
             }
         } catch (PDOException $e) {
@@ -163,31 +194,66 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             </div>
         </div>
 
-        <?php if (!empty($id) && $role === 'guardian'):
-            $stKids = $pdo->prepare("SELECT id, firstName, lastName, email FROM users WHERE role = 'student' AND (guardian_user_id = ? OR LOWER(COALESCE(guardianEmail,'')) = LOWER(?)) ORDER BY firstName ASC");
-            $stKids->execute([(int)$id, (string)$email]);
-            $linkedKids = $stKids->fetchAll(PDO::FETCH_ASSOC);
+        <?php
+            $allStudents = $pdo->prepare("SELECT id, firstName, lastName, email, guardian_user_id, guardianEmail, guardianCPF FROM users WHERE role = 'student' AND id <> ? ORDER BY firstName ASC, lastName ASC");
+            $allStudents->execute([(int)$id]);
+            $studentList = $allStudents->fetchAll(PDO::FETCH_ASSOC);
+
+            $cpfDigitsG = preg_replace('/\D/', '', (string)$cpf);
+            $emailLowerG = strtolower(trim((string)$email));
+            $linkedStudentIds = [];
+            foreach ($studentList as $stRow) {
+                $isLinked = (!empty($id) && (int)$stRow['guardian_user_id'] === (int)$id)
+                    || ($emailLowerG !== '' && strtolower(trim((string)$stRow['guardianEmail'])) === $emailLowerG)
+                    || (strlen($cpfDigitsG) === 11 && preg_replace('/\D/', '', (string)$stRow['guardianCPF']) === $cpfDigitsG);
+                if ($isLinked) {
+                    $linkedStudentIds[(int)$stRow['id']] = true;
+                }
+            }
         ?>
-        <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:8px; padding:14px 16px; margin-bottom:18px;">
-            <strong style="color:#0f766e; display:block; margin-bottom:8px;"><i class="fas fa-user-friends"></i> Filhos / Alunos Vinculados</strong>
-            <?php if (!empty($linkedKids)): ?>
-                <div style="display:flex; flex-wrap:wrap; gap:8px;">
-                    <?php foreach ($linkedKids as $lk): ?>
-                        <a href="user_form.php?id=<?php echo (int)$lk['id']; ?>" style="background:#fff; border:1px solid #5eead4; color:#0f766e; padding:6px 12px; border-radius:999px; font-size:0.85rem; font-weight:600; text-decoration:none;">
-                            <i class="fas fa-user-graduate"></i> <?php echo htmlspecialchars(trim($lk['firstName'] . ' ' . ($lk['lastName'] ?? ''))); ?>
-                        </a>
+        <div id="guardianStudentsSection" style="display:<?php echo $role === 'guardian' ? 'block' : 'none'; ?>; background:#f0fdfa; border:1px solid #99f6e4; border-radius:8px; padding:14px 16px; margin-bottom:18px;">
+            <input type="hidden" name="guardian_links_submitted" value="1">
+            <strong style="color:#0f766e; display:block; margin-bottom:6px;"><i class="fas fa-user-friends"></i> Vincular Alunos ao Responsável</strong>
+            <small style="color:#475569; display:block; margin-bottom:10px;">Selecione abaixo os alunos já cadastrados que ficarão vinculados a este responsável.</small>
+            <input type="text" id="guardianStudentFilter" class="form-control" placeholder="Buscar aluno por nome ou e-mail..." style="margin-bottom:10px; font-size:0.86rem;" oninput="filterGuardianStudents(this.value)">
+            <div id="guardianStudentsChecklist" style="max-height:220px; overflow-y:auto; background:#fff; border:1px solid #cbd5e1; border-radius:6px; padding:8px; display:flex; flex-direction:column; gap:6px;">
+                <?php if (!empty($studentList)): ?>
+                    <?php foreach ($studentList as $stRow):
+                        $sid = (int)$stRow['id'];
+                        $sName = trim($stRow['firstName'] . ' ' . ($stRow['lastName'] ?? ''));
+                        $sEmail = (string)($stRow['email'] ?? '');
+                        $checked = isset($linkedStudentIds[$sid]);
+                    ?>
+                        <label class="guardian-student-item" data-search="<?php echo htmlspecialchars(mb_strtolower($sName . ' ' . $sEmail)); ?>" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:6px; cursor:pointer; background:<?php echo $checked ? '#ecfdf5' : '#f8fafc'; ?>; border:1px solid <?php echo $checked ? '#6ee7b7' : '#e2e8f0'; ?>; margin:0;">
+                            <span style="display:flex; align-items:center; gap:8px; font-size:0.86rem; color:#0f172a;">
+                                <input type="checkbox" name="linked_student_ids[]" value="<?php echo $sid; ?>" <?php echo $checked ? 'checked' : ''; ?>>
+                                <strong><?php echo htmlspecialchars($sName); ?></strong>
+                                <span style="color:#64748b; font-size:0.78rem;"><?php echo htmlspecialchars($sEmail); ?></span>
+                            </span>
+                            <?php if ($checked): ?>
+                                <a href="user_form.php?id=<?php echo $sid; ?>" target="_blank" style="font-size:0.75rem; color:#0f766e; text-decoration:none;" title="Abrir cadastro do aluno"><i class="fas fa-external-link-alt"></i></a>
+                            <?php endif; ?>
+                        </label>
                     <?php endforeach; ?>
-                </div>
-            <?php else: ?>
-                <span style="color:#64748b; font-size:0.88rem;">Nenhum aluno vinculado a este responsável ainda.</span>
-            <?php endif; ?>
+                <?php else: ?>
+                    <span style="color:#64748b; font-size:0.85rem;">Nenhum aluno cadastrado encontrado.</span>
+                <?php endif; ?>
+            </div>
         </div>
-        <?php endif; ?>
         
         <script>
             function toggleRoleTitle() {
                 var role = document.getElementById('roleSelect').value;
                 document.getElementById('roleTitleRow').style.display = (role === 'student') ? 'none' : 'flex';
+                var gSec = document.getElementById('guardianStudentsSection');
+                if (gSec) gSec.style.display = (role === 'guardian') ? 'block' : 'none';
+            }
+            function filterGuardianStudents(term) {
+                var q = (term || '').toLowerCase().trim();
+                document.querySelectorAll('#guardianStudentsChecklist .guardian-student-item').forEach(function(el) {
+                    var txt = el.getAttribute('data-search') || '';
+                    el.style.display = (q === '' || txt.indexOf(q) !== -1) ? 'flex' : 'none';
+                });
             }
             document.getElementById('roleSelect').addEventListener('change', toggleRoleTitle);
             toggleRoleTitle(); // run on load
