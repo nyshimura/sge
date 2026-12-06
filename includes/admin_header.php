@@ -38,6 +38,12 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Admin - <?php echo htmlspecialchars($sysName); ?></title>
     <link rel="icon" type="image/png" href="../assets/img/favicon.png?v=3">
+    <link rel="manifest" href="manifest.json?v=4">
+    <meta name="theme-color" content="#1e293b">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Admin SGE">
+    <link rel="apple-touch-icon" href="../assets/img/pwa-admin-192.png?v=4">
     <link rel="stylesheet" href="../assets/css/admin.css?v=2.0"> 
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <style>

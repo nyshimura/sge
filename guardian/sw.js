@@ -1,9 +1,9 @@
 // guardian/sw.js - Service Worker (Portal do Responsável)
-const CACHE_NAME = 'sge-guardian-v3';
+const CACHE_NAME = 'sge-guardian-v4';
 const STATIC_ASSETS = [
   '../assets/css/student.css?v=2.0',
-  '../assets/img/pwa-student-192.png',
-  '../assets/img/pwa-student-512.png'
+  '../assets/img/pwa-guardian-192.png?v=4',
+  '../assets/img/pwa-guardian-512.png?v=4'
 ];
 
 self.addEventListener('install', (event) => {

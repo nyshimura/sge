@@ -1,9 +1,9 @@
 // teacher/sw.js - Service Worker (Portal do Professor)
-const CACHE_NAME = 'sge-teacher-v3';
+const CACHE_NAME = 'sge-teacher-v4';
 const STATIC_ASSETS = [
   '../assets/css/teacher.css?v=2.0',
-  '../assets/img/pwa-teacher-192.png',
-  '../assets/img/pwa-teacher-512.png'
+  '../assets/img/pwa-teacher-192.png?v=4',
+  '../assets/img/pwa-teacher-512.png?v=4'
 ];
 
 self.addEventListener('install', (event) => {
