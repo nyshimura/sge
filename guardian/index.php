@@ -160,10 +160,10 @@ if (!empty($childIds)) {
     $ph = implode(',', array_fill(0, count($childIds), '?'));
 
     $stEn = $pdo->prepare("
-        SELECT e.studentId, e.courseId, e.status, c.name AS course_name
+        SELECT e.studentId, e.courseId, e.status, c.name AS course_name, c.id_card_template_id
         FROM enrollments e
         JOIN courses c ON c.id = e.courseId
-        WHERE e.studentId IN ($ph) AND e.status IN ('Aprovada', 'Pendente')
+        WHERE e.studentId IN ($ph) AND e.status IN ('Aprovada', 'Ativo', 'Pendente')
         ORDER BY c.name ASC
     ");
     $stEn->execute($childIds);
@@ -370,6 +370,9 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
                 <h3 style="margin:0; color:#0f172a;"><i class="fas fa-users" style="color:#27ae60;"></i> Meus Filhos</h3>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <a href="../includes/generate_id_card_pdf.php?guardian_id=<?php echo (int)$guardianId; ?>" target="_blank" class="g-btn g-btn-outline" style="border-color:#2563eb; color:#1d4ed8;">
+                        <i class="fas fa-id-card"></i> Minha Carteirinha
+                    </a>
                     <button type="button" class="g-btn g-btn-outline" onclick="document.getElementById('linkChildModal').style.display='flex'">
                         <i class="fas fa-link"></i> Vincular Filho Existente
                     </button>
@@ -408,7 +411,10 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
                                             <span style="display:inline-block; background:#ecfdf5; color:#15803d; border:1px solid #bbf7d0; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:700;">
                                                 <?php echo htmlspecialchars($cc['course_name']); ?>
                                             </span>
-                                            <span style="display:inline-flex; gap:6px;">
+                                            <span style="display:inline-flex; gap:6px; flex-wrap:wrap;">
+                                                <?php if (!empty($cc['id_card_template_id'])): ?>
+                                                    <a href="../includes/generate_id_card_pdf.php?student_id=<?php echo $cid; ?>&course_id=<?php echo (int)$cc['courseId']; ?>" target="_blank" style="font-size:0.74rem; color:#7c3aed; font-weight:700; text-decoration:none;"><i class="fas fa-id-card"></i> Carteirinha</a>
+                                                <?php endif; ?>
                                                 <a href="../includes/generate_contract_pdf.php?cid=<?php echo (int)$cc['courseId']; ?>&sid=<?php echo $cid; ?>&type=contract" target="_blank" style="font-size:0.74rem; color:#15803d; font-weight:700; text-decoration:none;"><i class="fas fa-file-pdf"></i> Contrato</a>
                                                 <a href="../includes/generate_contract_pdf.php?cid=<?php echo (int)$cc['courseId']; ?>&sid=<?php echo $cid; ?>&type=terms" target="_blank" style="font-size:0.74rem; color:#0369a1; font-weight:700; text-decoration:none;"><i class="fas fa-file-pdf"></i> Termo</a>
                                             </span>

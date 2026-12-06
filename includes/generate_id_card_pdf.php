@@ -15,12 +15,36 @@ require_once(__DIR__ . '/../config/database.php');
 $studentId = isset($_GET['student_id']) ? (int)$_GET['student_id'] : 0;
 $courseId = isset($_GET['course_id']) ? (int)$_GET['course_id'] : 0;
 $teacherId = isset($_GET['teacher_id']) ? (int)$_GET['teacher_id'] : 0;
+$guardianId = isset($_GET['guardian_id']) ? (int)$_GET['guardian_id'] : 0;
 
-if (!$studentId && !$teacherId) {
-    die("Faltam parametros (student_id ou teacher_id).");
+if (!$studentId && !$teacherId && !$guardianId) {
+    die("Faltam parametros (student_id, teacher_id ou guardian_id).");
 }
 
-if ($teacherId > 0) {
+if ($guardianId > 0) {
+    // 2G. BUSCA OS DADOS DO RESPONSÁVEL (mesmo sem matrícula como aluno)
+    $sql = "SELECT firstName, lastName, cpf, profilePicture, role_title FROM users WHERE id = :id";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([':id' => $guardianId]);
+    $data = $stmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$data) die("Responsavel nao encontrado.");
+
+    $settings = $pdo->query("SELECT teacher_id_card_template_id FROM system_settings WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+    $tplId = !empty($settings['teacher_id_card_template_id']) ? (int)$settings['teacher_id_card_template_id'] : 0;
+    if ($tplId <= 0) {
+        $stChildTpl = $pdo->prepare("SELECT c.id_card_template_id FROM enrollments e JOIN courses c ON c.id = e.courseId JOIN users u ON u.id = e.studentId WHERE u.guardian_user_id = ? AND c.id_card_template_id IS NOT NULL AND c.id_card_template_id > 0 LIMIT 1");
+        $stChildTpl->execute([$guardianId]);
+        $tplId = (int)$stChildTpl->fetchColumn();
+    }
+    if ($tplId <= 0) {
+        $tplId = (int)$pdo->query("SELECT id FROM id_card_templates ORDER BY id ASC LIMIT 1")->fetchColumn();
+    }
+    if ($tplId <= 0) die("Nenhum modelo de carteirinha configurado no sistema.");
+
+    $data['id_card_template_id'] = $tplId;
+    $data['courseName'] = !empty($data['role_title']) ? $data['role_title'] : 'Responsável';
+} elseif ($teacherId > 0) {
     // 2A. BUSCA OS DADOS DO PROFESSOR
     $sql = "SELECT firstName, lastName, cpf, profilePicture, role_title FROM users WHERE id = :id";
     $stmt = $pdo->prepare($sql);
