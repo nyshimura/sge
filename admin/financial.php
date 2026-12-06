@@ -298,7 +298,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $activeTab = 'repasses';
         $pId = (int)($_POST['edit_payout_id'] ?? 0);
         $newRefMonth = preg_match('/^\d{4}-\d{2}$/', $_POST['edit_payout_ref_month'] ?? '') ? $_POST['edit_payout_ref_month'] : $closingMonthParam;
-        $adjType = $_POST['edit_payout_adj_type'] ?? 'set_total';
+        $adjType = $_POST['edit_payout_adj_type'] ?? 'keep_amount';
         $inputAmt = (float)str_replace(',', '.', str_replace('.', '', $_POST['edit_payout_amount'] ?? '0'));
         if ($inputAmt <= 0 && is_numeric($_POST['edit_payout_amount'] ?? null)) $inputAmt = (float)$_POST['edit_payout_amount'];
         $newMethod = ($_POST['edit_payout_method'] ?? 'pix') === 'dinheiro' ? 'dinheiro' : 'pix';
@@ -306,9 +306,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $newNotes = trim($_POST['edit_payout_notes'] ?? '');
         $reason = trim($_POST['edit_payout_reason'] ?? '');
 
-        if ($pId <= 0 || $inputAmt <= 0 || $reason === '') {
+        if ($pId <= 0 || ($adjType !== 'keep_amount' && $inputAmt <= 0) || $reason === '') {
             $msgType = "danger";
-            $msgContent = "Informe um valor válido e o motivo/descrição do ajuste.";
+            $msgContent = "Informe o motivo/descrição" . ($adjType !== 'keep_amount' ? " e um valor válido para o ajuste." : " da alteração.");
         } else {
             $stOld = $pdo->prepare("SELECT * FROM teacher_payouts WHERE id = ? LIMIT 1");
             $stOld->execute([$pId]);
@@ -318,7 +318,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $msgContent = "Repasse não encontrado.";
             } else {
                 $oldAmt = (float)$oldRow['paid_amount'];
-                if ($adjType === 'addition') {
+                if ($adjType === 'keep_amount') {
+                    $newAmt = $oldAmt;
+                } elseif ($adjType === 'addition') {
                     $newAmt = $oldAmt + $inputAmt;
                 } elseif ($adjType === 'discount') {
                     $newAmt = max(0.0, $oldAmt - $inputAmt);
@@ -337,8 +339,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         ->execute([$newRefMonth, $newAmt, $newMethod, $newMethod === 'pix' ? ($newPixKey ?: null) : null, $newNotes, $currentUserId, $reason, $pId]);
 
                     $msgType = "success";
-                    $msgContent = "Ajuste salvo no repasse e registrado no extrato do recibo.";
+                    $msgContent = ($adjType === 'keep_amount')
+                        ? "Dados do repasse (meio/competência) atualizados sem alterar o valor."
+                        : "Ajuste salvo no repasse e registrado no extrato do recibo.";
                 }
+            }
+        }
+    } elseif ($postAction === 'edit_payout_audit_item') {
+        $activeTab = 'repasses';
+        $logId = (int)($_POST['audit_log_id'] ?? 0);
+        $pId = (int)($_POST['audit_payout_id'] ?? 0);
+        $itemKind = ($_POST['audit_item_kind'] ?? 'addition') === 'discount' ? 'discount' : 'addition';
+        $itemVal = (float)str_replace(',', '.', str_replace('.', '', $_POST['audit_item_amount'] ?? '0'));
+        if ($itemVal <= 0 && is_numeric($_POST['audit_item_amount'] ?? null)) $itemVal = (float)$_POST['audit_item_amount'];
+        $itemReason = trim($_POST['audit_item_reason'] ?? '');
+
+        if ($logId <= 0 || $pId <= 0 || $itemVal <= 0 || $itemReason === '') {
+            $msgType = "danger";
+            $msgContent = "Informe um valor válido e a descrição do item do extrato.";
+        } else {
+            $allLogs = $pdo->prepare("SELECT * FROM teacher_payout_audit_logs WHERE payout_id = ? ORDER BY id ASC");
+            $allLogs->execute([$pId]);
+            $rows = $allLogs->fetchAll(PDO::FETCH_ASSOC);
+            if (!empty($rows)) {
+                $running = (float)$rows[0]['old_amount'];
+                $updLog = $pdo->prepare("UPDATE teacher_payout_audit_logs SET old_amount = ?, new_amount = ?, reason = ? WHERE id = ?");
+                foreach ($rows as $r) {
+                    $curDiff = (float)$r['new_amount'] - (float)$r['old_amount'];
+                    if ((int)$r['id'] === $logId) {
+                        $curDiff = ($itemKind === 'discount') ? -$itemVal : $itemVal;
+                        $rReason = $itemReason;
+                    } else {
+                        $rReason = $r['reason'];
+                    }
+                    $newRun = max(0.01, $running + $curDiff);
+                    $updLog->execute([$running, $newRun, $rReason, (int)$r['id']]);
+                    $running = $newRun;
+                }
+                $pdo->prepare("UPDATE teacher_payouts SET paid_amount = ?, updated_by = ?, updated_at = NOW(), edit_reason = ? WHERE id = ?")
+                    ->execute([$running, $currentUserId, $itemReason, $pId]);
+                $msgType = "success";
+                $msgContent = "Item do extrato atualizado e total recalculado.";
             }
         }
     }
@@ -619,7 +660,25 @@ foreach ($payoutHistory as $phRow) {
     }
 }
 
-$renderRepassesContent = function () use ($periodLabel, $period, $year, $startMonth, $endMonth, $closingMonthParam, $commByTeacher, $payoutHistory) {
+$renderRepassesContent = function () use ($pdo, $periodLabel, $period, $year, $startMonth, $endMonth, $closingMonthParam, $commByTeacher, $payoutHistory) {
+    $adjLogsByPayout = [];
+    if (!empty($payoutHistory)) {
+        $pIds = array_map(fn($r) => (int)$r['id'], $payoutHistory);
+        $phP = implode(',', array_fill(0, count($pIds), '?'));
+        $stAdj = $pdo->prepare("SELECT id, payout_id, old_amount, new_amount, reason FROM teacher_payout_audit_logs WHERE payout_id IN ($phP) ORDER BY id ASC");
+        $stAdj->execute($pIds);
+        foreach ($stAdj->fetchAll(PDO::FETCH_ASSOC) as $al) {
+            $diff = (float)$al['new_amount'] - (float)$al['old_amount'];
+            if (abs($diff) >= 0.01) {
+                $adjLogsByPayout[(int)$al['payout_id']][] = [
+                    'id'     => (int)$al['id'],
+                    'kind'   => $diff > 0 ? 'addition' : 'discount',
+                    'amount' => abs($diff),
+                    'reason' => $al['reason'],
+                ];
+            }
+        }
+    }
     ?>
     <div id="repassesMeta" data-period="<?php echo htmlspecialchars((string)$period); ?>" data-year="<?php echo (int)$year; ?>" data-start-month="<?php echo (int)$startMonth; ?>" data-end-month="<?php echo (int)$endMonth; ?>" data-closing-month="<?php echo htmlspecialchars($closingMonthParam); ?>"></div>
     <div class="ux-card" style="padding: 0; overflow: hidden; margin-bottom: 18px;">
@@ -720,8 +779,9 @@ $renderRepassesContent = function () use ($periodLabel, $period, $year, $startMo
                                     <?php endif; ?>
                                 </td>
                                 <td style="white-space:nowrap;">
-                                    <button type="button" class="btn-icon" title="Corrigir repasse (com auditoria)" style="margin-right:4px; color:#2563eb;"
-                                        onclick="openEditPayoutModal(<?php echo (int)$phRow['id']; ?>, '<?php echo htmlspecialchars(trim($phRow['firstName'] . ' ' . $phRow['lastName']), ENT_QUOTES); ?>', '<?php echo htmlspecialchars($phRow['reference_month'], ENT_QUOTES); ?>', '<?php echo number_format((float)$phRow['paid_amount'], 2, ',', ''); ?>', '<?php echo htmlspecialchars($phRow['payment_method'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['pix_key_used'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['notes'] ?? ''), ENT_QUOTES); ?>')">
+                                    <button type="button" class="btn-icon" title="Corrigir repasse / meio de pagamento" style="margin-right:4px; color:#2563eb;"
+                                        data-adj-logs="<?php echo htmlspecialchars(json_encode($adjLogsByPayout[(int)$phRow['id']] ?? []), ENT_QUOTES, 'UTF-8'); ?>"
+                                        onclick="openEditPayoutModal(this, <?php echo (int)$phRow['id']; ?>, '<?php echo htmlspecialchars(trim($phRow['firstName'] . ' ' . $phRow['lastName']), ENT_QUOTES); ?>', '<?php echo htmlspecialchars($phRow['reference_month'], ENT_QUOTES); ?>', '<?php echo number_format((float)$phRow['paid_amount'], 2, ',', ''); ?>', '<?php echo htmlspecialchars($phRow['payment_method'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['pix_key_used'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['notes'] ?? ''), ENT_QUOTES); ?>')">
                                         <i class="fas fa-edit"></i>
                                     </button>
                                     <a href="teacher_payout_receipt.php?id=<?php echo (int)$phRow['id']; ?>" target="_blank" class="badge-course" style="text-decoration:none;">
@@ -1618,6 +1678,10 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Confirmar Pagamento</button>
             </div>
         </form>
+        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
+            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
+            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
     </div>
 </div>
 
@@ -1671,6 +1735,10 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Registrar Repasse</button>
             </div>
         </form>
+        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
+            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
+            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
     </div>
 </div>
 
@@ -1719,6 +1787,10 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Salvar Alterações</button>
             </div>
         </form>
+        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
+            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
+            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
     </div>
 </div>
 
@@ -1741,15 +1813,16 @@ if ($isAjaxPost) {
                 <div>
                     <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Tipo de Ajuste</label>
                     <select name="edit_payout_adj_type" id="editPayoutAdjType" class="fin-input" onchange="onEditPayoutAdjTypeChange()">
+                        <option value="keep_amount">Manter Valor (só alterar Meio/Dados)</option>
                         <option value="addition">+ Aditivo / Incremento</option>
                         <option value="discount">− Desconto</option>
                         <option value="set_total">Definir Novo Total Direto</option>
                     </select>
                 </div>
             </div>
-            <div style="margin-bottom:10px;">
+            <div id="editPayoutAmtWrap" style="margin-bottom:10px;">
                 <label id="editPayoutAmtLabel" style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Valor do Aditivo (R$)</label>
-                <input type="text" name="edit_payout_amount" id="editPayoutAmount" required class="fin-input" oninput="updateEditPayoutPreview()">
+                <input type="text" name="edit_payout_amount" id="editPayoutAmount" class="fin-input" oninput="updateEditPayoutPreview()">
                 <small id="editPayoutPreview" style="display:block; margin-top:4px; color:#0f766e; font-weight:600;"></small>
             </div>
             <div style="margin-bottom:10px;">
@@ -1776,6 +1849,10 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Salvar Correção</button>
             </div>
         </form>
+        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
+            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
+            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
     </div>
 </div>
 
@@ -1989,19 +2066,28 @@ if ($isAjaxPost) {
 
     function onEditPayoutAdjTypeChange() {
         const type = document.getElementById('editPayoutAdjType').value;
+        const wrap = document.getElementById('editPayoutAmtWrap');
         const lbl = document.getElementById('editPayoutAmtLabel');
         const inp = document.getElementById('editPayoutAmount');
-        if (type === 'addition') {
-            lbl.textContent = 'Valor do Aditivo / Incremento (R$)';
-            inp.value = '';
-            inp.placeholder = 'Ex: 50,00';
-        } else if (type === 'discount') {
-            lbl.textContent = 'Valor do Desconto (R$)';
-            inp.value = '';
-            inp.placeholder = 'Ex: 30,00';
+        if (type === 'keep_amount') {
+            wrap.style.display = 'none';
+            inp.required = false;
+            inp.value = '0';
         } else {
-            lbl.textContent = 'Novo Valor Final (R$)';
-            inp.value = editPayoutCurrentBase.toFixed(2).replace('.', ',');
+            wrap.style.display = 'block';
+            inp.required = true;
+            if (type === 'addition') {
+                lbl.textContent = 'Valor do Aditivo / Incremento (R$)';
+                inp.value = '';
+                inp.placeholder = 'Ex: 50,00';
+            } else if (type === 'discount') {
+                lbl.textContent = 'Valor do Desconto (R$)';
+                inp.value = '';
+                inp.placeholder = 'Ex: 30,00';
+            } else {
+                lbl.textContent = 'Novo Valor Final (R$)';
+                inp.value = editPayoutCurrentBase.toFixed(2).replace('.', ',');
+            }
         }
         updateEditPayoutPreview();
     }
@@ -2012,23 +2098,56 @@ if ($isAjaxPost) {
         let finalVal = editPayoutCurrentBase;
         if (type === 'addition') finalVal = editPayoutCurrentBase + val;
         else if (type === 'discount') finalVal = Math.max(0, editPayoutCurrentBase - val);
-        else if (val > 0) finalVal = val;
+        else if (type === 'set_total' && val > 0) finalVal = val;
         document.getElementById('editPayoutPreview').textContent =
             `Valor atual: R$ ${editPayoutCurrentBase.toFixed(2).replace('.', ',')} → Novo total no recibo: R$ ${finalVal.toFixed(2).replace('.', ',')}`;
     }
 
-    function openEditPayoutModal(id, name, refMonth, amt, method, pixKey, notes) {
+    function openEditPayoutModal(btn, id, name, refMonth, amt, method, pixKey, notes) {
         editPayoutCurrentBase = parseBrMoney(amt);
         document.getElementById('editPayoutId').value = id;
-        document.getElementById('editPayoutTeacherLabel').textContent = name;
+        document.getElementById('editPayoutTeacherLabel').textContent = name + ` (Atual: R$ ${editPayoutCurrentBase.toFixed(2).replace('.', ',')})`;
         document.getElementById('editPayoutRefMonth').value = refMonth;
-        document.getElementById('editPayoutAdjType').value = 'addition';
+        document.getElementById('editPayoutAdjType').value = 'keep_amount';
         document.getElementById('editPayoutMethod').value = method;
         document.getElementById('editPayoutPixKey').value = pixKey || '';
         document.getElementById('editPayoutNotes').value = notes || '';
         document.getElementById('editPayoutReason').value = '';
         document.getElementById('editPayoutPixWrap').style.display = (method === 'pix') ? 'block' : 'none';
         onEditPayoutAdjTypeChange();
+
+        // Renderiza ajustes existentes para edição rápida
+        const adjWrap = document.getElementById('editPayoutExistingAdjWrap');
+        const adjList = document.getElementById('editPayoutExistingAdjList');
+        let logs = [];
+        try { logs = JSON.parse(btn.getAttribute('data-adj-logs') || '[]'); } catch (e) {}
+        if (logs.length > 0) {
+            const csrfVal = document.querySelector('#bulkForm input[name="csrf_token"]')?.value || '';
+            adjList.innerHTML = logs.map(l => {
+                const safeReason = String(l.reason || '').replace(/"/g, '&quot;');
+                const amtStr = Number(l.amount).toFixed(2).replace('.', ',');
+                return `
+                    <form method="POST" data-ajax-fin="1" style="display:grid; grid-template-columns:110px 90px 1fr auto; gap:6px; align-items:center; background:#f8fafc; padding:6px 8px; border-radius:6px; border:1px solid #e2e8f0;">
+                        <input type="hidden" name="csrf_token" value="${csrfVal}">
+                        <input type="hidden" name="action" value="edit_payout_audit_item">
+                        <input type="hidden" name="audit_log_id" value="${l.id}">
+                        <input type="hidden" name="audit_payout_id" value="${id}">
+                        <select name="audit_item_kind" class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
+                            <option value="addition" ${l.kind === 'addition' ? 'selected' : ''}>+ Aditivo</option>
+                            <option value="discount" ${l.kind === 'discount' ? 'selected' : ''}>− Desconto</option>
+                        </select>
+                        <input type="text" name="audit_item_amount" value="${amtStr}" required class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
+                        <input type="text" name="audit_item_reason" value="${safeReason}" required class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
+                        <button type="submit" style="background:#2563eb; color:#fff; border:none; padding:5px 8px; border-radius:6px; font-size:0.75rem; font-weight:600; cursor:pointer;" title="Salvar item"><i class="fas fa-save"></i></button>
+                    </form>
+                `;
+            }).join('');
+            adjWrap.style.display = 'block';
+        } else {
+            adjList.innerHTML = '';
+            adjWrap.style.display = 'none';
+        }
+
         document.getElementById('editPayoutModal').style.display = 'flex';
     }
 
