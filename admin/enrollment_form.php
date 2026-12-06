@@ -273,7 +273,7 @@ checkRole(['admin', 'superadmin']);
                         <select name="studentId" class="form-control" required>
                             <option value="">Selecione...</option>
                             <?php foreach ($students as $s): ?>
-                                <option value="<?php echo $s['id']; ?>">
+                                <option value="<?php echo $s['id']; ?>" <?php echo ($studentId == $s['id']) ? 'selected' : ''; ?>>
                                     <?php echo htmlspecialchars($s['firstName'].' '.$s['lastName'].' (CPF: '.$s['cpf'].')'); ?>
                                 </option>
                             <?php endforeach; ?>

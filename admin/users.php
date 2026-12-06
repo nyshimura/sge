@@ -366,7 +366,12 @@ function buildUsersQueryUrl($overrides = []) {
                                         <?php endforeach; ?>
                                     </div>
                                 <?php else: ?>
-                                    <span class="badge-courses-cnt" style="font-size:0.73rem; padding:2px 8px; background:#f1f5f9; color:#64748b;">Nunca matriculado</span>
+                                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                                        <span class="badge-courses-cnt" style="font-size:0.73rem; padding:2px 8px; background:#f1f5f9; color:#64748b;">Nunca matriculado</span>
+                                        <a href="enrollment_form.php?sid=<?php echo (int)$u['id']; ?>" class="badge-courses-cnt" style="font-size:0.73rem; padding:2px 8px; background:#dcfce7; color:#15803d; text-decoration:none; border:1px solid #bbf7d0;" title="Matricular aluno em uma turma">
+                                            <i class="fas fa-plus"></i> Atribuir Turma
+                                        </a>
+                                    </div>
                                 <?php endif; ?>
                             <?php else: ?>
                                 <span style="color:#cbd5e1;">-</span>
