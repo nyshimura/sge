@@ -12,6 +12,7 @@ $courseFilter = isset($_GET['courseId']) ? (int)$_GET['courseId'] : 0;
 $roleCounts = [
     'ALL' => 0,
     'student' => 0,
+    'guardian' => 0,
     'teacher' => 0,
     'admin_group' => 0,
     'unassigned' => 0
@@ -22,8 +23,9 @@ try {
         $q = (int)$st['qty'];
         $roleCounts['ALL'] += $q;
         if ($st['role'] === 'student') $roleCounts['student'] += $q;
+        elseif ($st['role'] === 'guardian') $roleCounts['guardian'] += $q;
         elseif ($st['role'] === 'teacher') $roleCounts['teacher'] += $q;
-        elseif (in_array($st['role'], ['admin', 'superadmin'])) $roleCounts['admin_group'] += $q;
+        elseif (in_array($st['role'], ['admin', 'superadmin', 'contador'])) $roleCounts['admin_group'] += $q;
         else $roleCounts['unassigned'] += $q;
     }
 } catch (Exception $e) {}
@@ -42,12 +44,14 @@ if ($search !== '') {
 
 if ($roleFilter === 'student') {
     $whereParts[] = "u.role = 'student'";
+} elseif ($roleFilter === 'guardian') {
+    $whereParts[] = "u.role = 'guardian'";
 } elseif ($roleFilter === 'teacher') {
     $whereParts[] = "u.role = 'teacher'";
 } elseif ($roleFilter === 'admin_group') {
-    $whereParts[] = "u.role IN ('admin', 'superadmin')";
+    $whereParts[] = "u.role IN ('admin', 'superadmin', 'contador')";
 } elseif ($roleFilter === 'unassigned') {
-    $whereParts[] = "u.role NOT IN ('student', 'teacher', 'admin', 'superadmin')";
+    $whereParts[] = "u.role NOT IN ('student', 'guardian', 'teacher', 'admin', 'superadmin', 'contador')";
 }
 
 if ($courseFilter > 0) {
@@ -88,6 +92,7 @@ try {
     $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $activeCoursesByUser = [];
+    $childrenByGuardian = [];
     if (!empty($users)) {
         $uIds = array_map(fn($r) => (int)$r['id'], $users);
         $phU = implode(',', array_fill(0, count($uIds), '?'));
@@ -95,6 +100,31 @@ try {
         $stEnr->execute($uIds);
         foreach ($stEnr->fetchAll(PDO::FETCH_ASSOC) as $er) {
             $activeCoursesByUser[(int)$er['studentId']][] = $er['name'];
+        }
+
+        // Busca filhos vinculados aos responsáveis listados
+        $guardianRows = array_filter($users, fn($r) => $r['role'] === 'guardian');
+        if (!empty($guardianRows)) {
+            $gIds = array_map(fn($r) => (int)$r['id'], $guardianRows);
+            $gEmails = array_values(array_unique(array_filter(array_map(fn($r) => strtolower(trim((string)$r['email'])), $guardianRows))));
+            $conds = ["guardian_user_id IN (" . implode(',', array_fill(0, count($gIds), '?')) . ")"];
+            $gParams = $gIds;
+            if (!empty($gEmails)) {
+                $conds[] = "LOWER(guardianEmail) IN (" . implode(',', array_fill(0, count($gEmails), '?')) . ")";
+                $gParams = array_merge($gParams, $gEmails);
+            }
+            $stCh = $pdo->prepare("SELECT id, firstName, lastName, guardian_user_id, LOWER(COALESCE(guardianEmail,'')) AS g_email FROM users WHERE role = 'student' AND (" . implode(' OR ', $conds) . ") ORDER BY firstName ASC");
+            $stCh->execute($gParams);
+            $allChildren = $stCh->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($guardianRows as $gr) {
+                $gid = (int)$gr['id'];
+                $gEmail = strtolower(trim((string)$gr['email']));
+                foreach ($allChildren as $ch) {
+                    if ((int)$ch['guardian_user_id'] === $gid || ($gEmail !== '' && $ch['g_email'] === $gEmail)) {
+                        $childrenByGuardian[$gid][(int)$ch['id']] = trim($ch['firstName'] . ' ' . ($ch['lastName'] ?? ''));
+                    }
+                }
+            }
         }
     }
 } catch (PDOException $e) {
@@ -141,6 +171,7 @@ function buildUsersQueryUrl($overrides = []) {
     .badge-courses-cnt {
         background: #f1f5f9; color: #334155; padding: 3px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; font-variant-numeric: tabular-nums;
     }
+    .badge-guardian { background: #ccfbf1; color: #0f766e; }
 </style>
 
 <div class="content-wrapper">
@@ -169,6 +200,13 @@ function buildUsersQueryUrl($overrides = []) {
                 <div class="rp-count"><?php echo $roleCounts['student']; ?></div>
             </div>
             <div class="rp-icon" style="background:#dcfce7; color:#15803d;"><i class="fas fa-user-graduate"></i></div>
+        </a>
+        <a href="<?php echo buildUsersQueryUrl(['role' => 'guardian', 'p' => 1]); ?>" class="role-pill-card <?php echo ($roleFilter === 'guardian') ? 'active' : ''; ?>">
+            <div>
+                <div class="rp-label">Responsáveis</div>
+                <div class="rp-count"><?php echo $roleCounts['guardian']; ?></div>
+            </div>
+            <div class="rp-icon" style="background:#ccfbf1; color:#0f766e;"><i class="fas fa-user-friends"></i></div>
         </a>
         <a href="<?php echo buildUsersQueryUrl(['role' => 'teacher', 'p' => 1]); ?>" class="role-pill-card <?php echo ($roleFilter === 'teacher') ? 'active' : ''; ?>">
             <div>
@@ -230,7 +268,7 @@ function buildUsersQueryUrl($overrides = []) {
                         <th>Usuário</th>
                         <th>Contato / CPF</th>
                         <th>Perfil</th>
-                        <th>Turmas</th>
+                        <th>Turmas / Vínculos</th>
                         <th style="text-align:right;">Ações</th>
                     </tr>
                 </thead>
@@ -242,6 +280,7 @@ function buildUsersQueryUrl($overrides = []) {
                         $label = 'Sem Perfil';
                         switch ($u['role']) {
                             case 'student': $roleClass = 'badge-student'; $label = 'Aluno'; break;
+                            case 'guardian': $roleClass = 'badge-guardian'; $label = 'Responsável'; break;
                             case 'teacher': $roleClass = 'badge-teacher'; $label = 'Professor'; break;
                             case 'admin': $roleClass = 'badge-admin'; $label = 'Admin'; break;
                             case 'contador': $roleClass = 'badge-teacher'; $label = 'Contador'; break;
@@ -276,8 +315,23 @@ function buildUsersQueryUrl($overrides = []) {
                         </td>
                         <td><span class="role-badge <?php echo $roleClass; ?>"><?php echo $label; ?></span></td>
                         <td>
-                            <?php $uCourses = $activeCoursesByUser[(int)$u['id']] ?? []; ?>
-                            <?php if (!empty($uCourses)): ?>
+                            <?php
+                                $uCourses = $activeCoursesByUser[(int)$u['id']] ?? [];
+                                $uChildren = $childrenByGuardian[(int)$u['id']] ?? [];
+                            ?>
+                            <?php if ($u['role'] === 'guardian'): ?>
+                                <?php if (!empty($uChildren)): ?>
+                                    <div style="display:flex; flex-wrap:wrap; gap:4px; max-width:260px;">
+                                        <?php foreach ($uChildren as $chId => $chName): ?>
+                                            <a href="user_form.php?id=<?php echo (int)$chId; ?>" class="badge-courses-cnt" style="font-size:0.74rem; padding:2px 8px; background:#ccfbf1; color:#0f766e; text-decoration:none;" title="Ver aluno vinculado">
+                                                <i class="fas fa-child" style="margin-right:3px;"></i><?php echo htmlspecialchars($chName); ?>
+                                            </a>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php else: ?>
+                                    <span style="color:#94a3b8; font-size:0.78rem;">Sem filhos vinculados</span>
+                                <?php endif; ?>
+                            <?php elseif (!empty($uCourses)): ?>
                                 <div style="display:flex; flex-wrap:wrap; gap:4px; max-width:250px;">
                                     <?php foreach ($uCourses as $cName): ?>
                                         <span class="badge-courses-cnt" style="font-size:0.74rem; padding:2px 8px;"><?php echo htmlspecialchars($cName); ?></span>

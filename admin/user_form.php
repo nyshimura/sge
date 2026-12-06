@@ -146,6 +146,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 <label>Perfil de Acesso</label>
                 <select name="role" class="form-control" id="roleSelect">
                     <option value="student" <?php echo $role == 'student' ? 'selected' : ''; ?>>Aluno</option>
+                    <option value="guardian" <?php echo $role == 'guardian' ? 'selected' : ''; ?>>Responsável</option>
                     <option value="teacher" <?php echo $role == 'teacher' ? 'selected' : ''; ?>>Professor</option>
                     <option value="admin" <?php echo $role == 'admin' ? 'selected' : ''; ?>>Administrador</option>
                     <option value="contador" <?php echo $role == 'contador' ? 'selected' : ''; ?>>Contador (Fechamento)</option>
@@ -161,6 +162,27 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 <small style="color:#777;">* Será impresso na carteirinha da equipe. Deixe vazio para usar o padrão.</small>
             </div>
         </div>
+
+        <?php if (!empty($id) && $role === 'guardian'):
+            $stKids = $pdo->prepare("SELECT id, firstName, lastName, email FROM users WHERE role = 'student' AND (guardian_user_id = ? OR LOWER(COALESCE(guardianEmail,'')) = LOWER(?)) ORDER BY firstName ASC");
+            $stKids->execute([(int)$id, (string)$email]);
+            $linkedKids = $stKids->fetchAll(PDO::FETCH_ASSOC);
+        ?>
+        <div style="background:#f0fdfa; border:1px solid #99f6e4; border-radius:8px; padding:14px 16px; margin-bottom:18px;">
+            <strong style="color:#0f766e; display:block; margin-bottom:8px;"><i class="fas fa-user-friends"></i> Filhos / Alunos Vinculados</strong>
+            <?php if (!empty($linkedKids)): ?>
+                <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                    <?php foreach ($linkedKids as $lk): ?>
+                        <a href="user_form.php?id=<?php echo (int)$lk['id']; ?>" style="background:#fff; border:1px solid #5eead4; color:#0f766e; padding:6px 12px; border-radius:999px; font-size:0.85rem; font-weight:600; text-decoration:none;">
+                            <i class="fas fa-user-graduate"></i> <?php echo htmlspecialchars(trim($lk['firstName'] . ' ' . ($lk['lastName'] ?? ''))); ?>
+                        </a>
+                    <?php endforeach; ?>
+                </div>
+            <?php else: ?>
+                <span style="color:#64748b; font-size:0.88rem;">Nenhum aluno vinculado a este responsável ainda.</span>
+            <?php endif; ?>
+        </div>
+        <?php endif; ?>
         
         <script>
             function toggleRoleTitle() {
