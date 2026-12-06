@@ -370,9 +370,25 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
                 <h3 style="margin:0; color:#0f172a;"><i class="fas fa-users" style="color:#27ae60;"></i> Meus Filhos</h3>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                    <a href="../includes/generate_id_card_pdf.php?guardian_id=<?php echo (int)$guardianId; ?>" target="_blank" class="g-btn g-btn-outline" style="border-color:#2563eb; color:#1d4ed8;">
-                        <i class="fas fa-id-card"></i> Minha Carteirinha
-                    </a>
+                    <?php
+                    $childCardOptions = [];
+                    foreach ($children as $chOpt) {
+                        $chOptId = (int)$chOpt['id'];
+                        foreach (($enrollmentsByChild[$chOptId] ?? []) as $ccOpt) {
+                            if (!empty($ccOpt['id_card_template_id']) && in_array($ccOpt['status'], ['Aprovada', 'Ativo'])) {
+                                $childCardOptions[] = [
+                                    'student_id' => $chOptId,
+                                    'course_id'  => (int)$ccOpt['courseId'],
+                                    'label'      => trim($chOpt['firstName'] . ' ' . $chOpt['lastName']) . ' — ' . $ccOpt['course_name'],
+                                ];
+                            }
+                        }
+                    }
+                    if (!empty($childCardOptions)): ?>
+                        <button type="button" class="g-btn g-btn-outline" style="border-color:#7c3aed; color:#7c3aed;" onclick="document.getElementById('childCardModal').style.display='flex'">
+                            <i class="fas fa-id-card"></i> Carteirinha do Filho
+                        </button>
+                    <?php endif; ?>
                     <button type="button" class="g-btn g-btn-outline" onclick="document.getElementById('linkChildModal').style.display='flex'">
                         <i class="fas fa-link"></i> Vincular Filho Existente
                     </button>
@@ -608,6 +624,31 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
             </form>
         </div>
     </div>
+
+    <!-- Modal Carteirinha do Filho -->
+    <?php if (!empty($childCardOptions)): ?>
+    <div id="childCardModal" class="g-modal-overlay">
+        <div class="g-modal-card">
+            <h3 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-id-card" style="color:#7c3aed;"></i> Emitir Carteirinha do Filho</h3>
+            <div class="g-field">
+                <label>Selecione o filho e o curso *</label>
+                <select id="childCardSelect" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.9rem;">
+                    <?php foreach ($childCardOptions as $opt): ?>
+                        <option value="../includes/generate_id_card_pdf.php?student_id=<?php echo (int)$opt['student_id']; ?>&course_id=<?php echo (int)$opt['course_id']; ?>">
+                            <?php echo htmlspecialchars($opt['label']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div style="display:flex; gap:10px; margin-top:14px;">
+                <button type="button" onclick="document.getElementById('childCardModal').style.display='none'" class="g-btn" style="flex:1; background:#e2e8f0; color:#334155;">Cancelar</button>
+                <button type="button" onclick="var u=document.getElementById('childCardSelect').value; if(u) window.open(u, '_blank'); document.getElementById('childCardModal').style.display='none';" class="g-btn g-btn-primary" style="flex:1; background:#7c3aed;">
+                    <i class="fas fa-file-pdf"></i> Gerar Carteirinha
+                </button>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
 
     <!-- Modal Cadastrar Filho -->
     <div id="createChildModal" class="g-modal-overlay">

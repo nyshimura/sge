@@ -381,8 +381,6 @@ function buildUsersQueryUrl($overrides = []) {
                             <div class="actions-cell" style="justify-content:flex-end;">
                                 <?php if (in_array($u['role'], ['teacher', 'admin', 'superadmin'])): ?>
                                     <a href="../includes/generate_id_card_pdf.php?teacher_id=<?php echo $u['id']; ?>" target="_blank" class="btn-action" title="Carteirinha"><i class="fas fa-id-badge" style="color: #2563eb;"></i></a>
-                                <?php elseif ($u['role'] === 'guardian'): ?>
-                                    <a href="../includes/generate_id_card_pdf.php?guardian_id=<?php echo $u['id']; ?>" target="_blank" class="btn-action" title="Carteirinha do Responsável"><i class="fas fa-id-badge" style="color: #0284c7;"></i></a>
                                 <?php endif; ?>
                                 <a href="user_form.php?id=<?php echo $u['id']; ?>" class="btn-action btn-edit" title="Editar"><i class="fas fa-edit"></i></a>
                                 <a href="#" class="btn-action btn-delete" title="Excluir" onclick="openDeleteModal(<?php echo $u['id']; ?>, '<?php echo htmlspecialchars(addslashes($u['firstName'])); ?>')"><i class="fas fa-trash"></i></a>
