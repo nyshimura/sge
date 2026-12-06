@@ -15,12 +15,10 @@ if ($id <= 0) {
 
 $st = $pdo->prepare("
     SELECT tp.*, u.firstName, u.lastName, u.cpf AS teacher_cpf, u.email AS teacher_email,
-           pb.firstName AS paidByFirst, pb.lastName AS paidByLast,
-           ub.firstName AS updatedByFirst, ub.lastName AS updatedByLast
+           pb.firstName AS paidByFirst, pb.lastName AS paidByLast
     FROM teacher_payouts tp
     JOIN users u ON u.id = tp.teacher_id
     LEFT JOIN users pb ON pb.id = tp.paid_by
-    LEFT JOIN users ub ON ub.id = tp.updated_by
     WHERE tp.id = ?
 ");
 $st->execute([$id]);
@@ -29,6 +27,11 @@ $payout = $st->fetch(PDO::FETCH_ASSOC);
 if (!$payout) {
     die("Repasse não encontrado.");
 }
+
+// Busca histórico de ajustes para compor o extrato (aditivos/descontos) sem expor auditoria interna
+$stLogs = $pdo->prepare("SELECT old_amount, new_amount, reason FROM teacher_payout_audit_logs WHERE payout_id = ? ORDER BY id ASC");
+$stLogs->execute([$id]);
+$adjLogs = array_values(array_filter($stLogs->fetchAll(PDO::FETCH_ASSOC), fn($l) => abs((float)$l['new_amount'] - (float)$l['old_amount']) >= 0.01));
 
 $school = $pdo->query("SELECT name FROM school_profile WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
 $schoolName = $school['name'] ?? 'Centro Cultural Rebecca Nishimura';
@@ -72,9 +75,39 @@ $methodLabel = strtolower($payout['payment_method']) === 'dinheiro' ? 'Dinheiro 
         </p>
 
         <div class="amount-box">
-            <span>Valor Pago</span>
+            <span>Valor Total Pago</span>
             <strong>R$ <?php echo number_format((float)$payout['paid_amount'], 2, ',', '.'); ?></strong>
         </div>
+
+        <?php if (!empty($adjLogs)): ?>
+        <div style="border:1px solid #e2e8f0; border-radius:8px; padding:12px 16px; margin-bottom:20px; background:#f8fafc;">
+            <div style="font-size:0.78rem; font-weight:700; color:#475569; text-transform:uppercase; margin-bottom:8px;">Extrato do Repasse</div>
+            <table style="width:100%; border-collapse:collapse; font-size:0.88rem;">
+                <tr>
+                    <td style="padding:4px 0; color:#334155;">Valor Base Inicial</td>
+                    <td style="padding:4px 0; text-align:right; font-weight:600;">R$ <?php echo number_format((float)$adjLogs[0]['old_amount'], 2, ',', '.'); ?></td>
+                </tr>
+                <?php foreach ($adjLogs as $al):
+                    $diff = (float)$al['new_amount'] - (float)$al['old_amount'];
+                    $isAdd = ($diff > 0);
+                ?>
+                <tr>
+                    <td style="padding:4px 0; color:<?php echo $isAdd ? '#15803d' : '#dc2626'; ?>;">
+                        <strong><?php echo $isAdd ? '+ Aditivo / Incremento' : '− Desconto'; ?>:</strong>
+                        <?php echo htmlspecialchars($al['reason']); ?>
+                    </td>
+                    <td style="padding:4px 0; text-align:right; font-weight:700; color:<?php echo $isAdd ? '#15803d' : '#dc2626'; ?>;">
+                        <?php echo ($isAdd ? '+ ' : '− ') . 'R$ ' . number_format(abs($diff), 2, ',', '.'); ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <tr style="border-top:1px solid #cbd5e1;">
+                    <td style="padding:6px 0 0 0; font-weight:700;">Total Líquido Pago</td>
+                    <td style="padding:6px 0 0 0; text-align:right; font-weight:700; color:#15803d;">R$ <?php echo number_format((float)$payout['paid_amount'], 2, ',', '.'); ?></td>
+                </tr>
+            </table>
+        </div>
+        <?php endif; ?>
 
         <div class="grid">
             <div class="field"><span>Meio de Pagamento</span><strong><?php echo htmlspecialchars($methodLabel); ?></strong></div>
@@ -85,12 +118,6 @@ $methodLabel = strtolower($payout['payment_method']) === 'dinheiro' ? 'Dinheiro 
             <div class="field"><span>Registrado por</span><strong><?php echo htmlspecialchars(trim(($payout['paidByFirst'] ?? '') . ' ' . ($payout['paidByLast'] ?? '')) ?: 'Administração'); ?></strong></div>
             <?php if (!empty($payout['notes'])): ?>
                 <div class="field" style="grid-column: span 2;"><span>Observações</span><strong><?php echo htmlspecialchars($payout['notes']); ?></strong></div>
-            <?php endif; ?>
-            <?php if (!empty($payout['updated_at'])): ?>
-                <div class="field" style="grid-column: span 2; background:#fffbeb; border:1px solid #fde68a; padding:8px 10px; border-radius:6px;">
-                    <span>Correção / Auditoria</span>
-                    <strong>Editado em <?php echo date('d/m/Y H:i', strtotime($payout['updated_at'])); ?> por <?php echo htmlspecialchars(trim(($payout['updatedByFirst'] ?? '') . ' ' . ($payout['updatedByLast'] ?? '')) ?: 'Admin'); ?> — Motivo: <?php echo htmlspecialchars($payout['edit_reason'] ?? ''); ?></strong>
-                </div>
             <?php endif; ?>
         </div>
 
