@@ -1,5 +1,5 @@
 // guardian/sw.js - Service Worker (Portal do Responsável)
-const CACHE_NAME = 'sge-guardian-v2';
+const CACHE_NAME = 'sge-guardian-v3';
 const STATIC_ASSETS = [
   '../assets/css/student.css?v=2.0',
   '../assets/img/pwa-student-192.png',
