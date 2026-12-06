@@ -188,7 +188,10 @@ if (!empty($childIds)) {
 
     try {
         $stImgT = $pdo->prepare("
-            SELECT e.studentId, e.courseId, c.name AS course_name, u.firstName, u.lastName
+            SELECT e.studentId, e.courseId, c.name AS course_name, c.monthlyFee AS standard_fee,
+                   e.customMonthlyFee, e.scholarshipPercentage, e.customDueDay,
+                   u.firstName, u.lastName, u.age, u.cpf AS aluno_cpf, u.rg AS aluno_rg, u.address AS aluno_end,
+                   u.guardianName, u.guardianCPF, u.guardianRG
             FROM enrollments e
             JOIN courses c ON c.id = e.courseId
             JOIN users u ON u.id = e.studentId
@@ -380,9 +383,15 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                                     <span style="color:#64748b;">Nenhuma matrícula ativa ainda.</span>
                                 <?php else: ?>
                                     <?php foreach ($chCourses as $cc): ?>
-                                        <span style="display:inline-block; background:#ecfdf5; color:#15803d; border:1px solid #bbf7d0; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:700; margin:2px 4px 2px 0;">
-                                            <?php echo htmlspecialchars($cc['course_name']); ?>
-                                        </span>
+                                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 0; border-bottom:1px dashed #e2e8f0; flex-wrap:wrap;">
+                                            <span style="display:inline-block; background:#ecfdf5; color:#15803d; border:1px solid #bbf7d0; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:700;">
+                                                <?php echo htmlspecialchars($cc['course_name']); ?>
+                                            </span>
+                                            <span style="display:inline-flex; gap:6px;">
+                                                <a href="../includes/generate_contract_pdf.php?cid=<?php echo (int)$cc['courseId']; ?>&sid=<?php echo $cid; ?>&type=contract" target="_blank" style="font-size:0.74rem; color:#15803d; font-weight:700; text-decoration:none;"><i class="fas fa-file-pdf"></i> Contrato</a>
+                                                <a href="../includes/generate_contract_pdf.php?cid=<?php echo (int)$cc['courseId']; ?>&sid=<?php echo $cid; ?>&type=terms" target="_blank" style="font-size:0.74rem; color:#0369a1; font-weight:700; text-decoration:none;"><i class="fas fa-file-pdf"></i> Termo</a>
+                                            </span>
+                                        </div>
                                     <?php endforeach; ?>
                                 <?php endif; ?>
                             </div>
@@ -444,15 +453,46 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
                 <?php if ($totalTermsPend === 0): ?>
                     <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhum termo pendente no momento.</p>
                 <?php else: ?>
-                    <?php foreach ($pendingImageTerms as $pit): ?>
+                    <?php
+                    $mesesPt = [1=>'Janeiro',2=>'Fevereiro',3=>'Março',4=>'Abril',5=>'Maio',6=>'Junho',7=>'Julho',8=>'Agosto',9=>'Setembro',10=>'Outubro',11=>'Novembro',12=>'Dezembro'];
+                    $dataExt = date('d') . ' de ' . $mesesPt[(int)date('m')] . ' de ' . date('Y');
+                    foreach ($pendingImageTerms as $pit):
+                        $pitAluno = trim($pit['firstName'] . ' ' . $pit['lastName']);
+                        $pitResp  = trim((string)($pit['guardianName'] ?: $gFullName));
+                        $pitCpf   = trim((string)($pit['guardianCPF'] ?: $gCpf));
+                        $pitRg    = trim((string)($pit['guardianRG'] ?: ''));
+                        $pitPh = [
+                            '{{aluno_nome}}' => $pitAluno,
+                            '{{aluno_cpf}}' => $pit['aluno_cpf'] ?? '',
+                            '{{aluno_rg}}' => $pit['aluno_rg'] ?? '',
+                            '{{responsavel_nome}}' => $pitResp,
+                            '{{responsavel_cpf}}' => $pitCpf,
+                            '{{contratante_nome}}' => $pitResp,
+                            '{{contratante_cpf}}' => $pitCpf,
+                            '{{contratante_rg}}' => $pitRg ?: 'Não informado',
+                            '{{contratante_endereco}}' => $pit['aluno_end'] ?? '',
+                            '{{aluno_endereco}}' => $pit['aluno_end'] ?? '',
+                            '{{curso_nome}}' => $pit['course_name'],
+                            '{{escola_nome}}' => $schoolName,
+                            '{{data_atual_extenso}}' => $dataExt,
+                        ];
+                        $pitFormatted = strtr($imageTermText, $pitPh);
+                        $pitFormatted = str_replace(['\\r\\n', '\\n', '\\r', '<br>', '<br/>'], "\n", $pitFormatted);
+                        $pitFormatted = strip_tags($pitFormatted);
+                    ?>
                         <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #f1f5f9; gap:10px; flex-wrap:wrap;">
                             <div>
-                                <strong><?php echo htmlspecialchars(trim($pit['firstName'] . ' ' . $pit['lastName'])); ?></strong> — Termo de Uso de Imagem
+                                <strong><?php echo htmlspecialchars($pitAluno); ?></strong> — Termo de Uso de Imagem
                                 <span style="font-size:0.8rem; color:#64748b;">(<?php echo htmlspecialchars($pit['course_name']); ?>)</span>
                             </div>
-                            <button type="button" onclick='openImageTermModal(<?php echo (int)$pit["studentId"]; ?>, <?php echo (int)$pit["courseId"]; ?>, <?php echo htmlspecialchars(json_encode(trim($pit["firstName"] . " " . $pit["lastName"]) . " — " . $pit["course_name"]), ENT_QUOTES); ?>)' class="g-btn g-btn-primary" style="padding:6px 12px; font-size:0.78rem;">
-                                <i class="fas fa-pen-nib"></i> Ler e Assinar
-                            </button>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <a href="../includes/generate_contract_pdf.php?cid=<?php echo (int)$pit['courseId']; ?>&sid=<?php echo (int)$pit['studentId']; ?>&type=terms" target="_blank" class="g-btn g-btn-outline" style="padding:6px 11px; font-size:0.78rem;">
+                                    <i class="fas fa-file-pdf"></i> PDF
+                                </a>
+                                <button type="button" onclick='openImageTermModal(<?php echo (int)$pit["studentId"]; ?>, <?php echo (int)$pit["courseId"]; ?>, <?php echo htmlspecialchars(json_encode($pitAluno . " — " . $pit["course_name"]), ENT_QUOTES); ?>, <?php echo htmlspecialchars(json_encode($pitFormatted), ENT_QUOTES); ?>)' class="g-btn g-btn-primary" style="padding:6px 12px; font-size:0.78rem;">
+                                    <i class="fas fa-pen-nib"></i> Ler e Assinar
+                                </button>
+                            </div>
                         </div>
                     <?php endforeach; ?>
                     <?php foreach ($pendingEvents as $pe): ?>
@@ -493,20 +533,21 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
 
     <!-- Modal Assinar Termo de Uso de Imagem -->
     <div id="imageTermModal" class="g-modal-overlay">
-        <div class="g-modal-card" style="max-width:540px;">
+        <div class="g-modal-card" style="max-width:560px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                 <h3 style="margin:0; color:#0f172a; font-size:1.08rem;">Termo de Uso de Imagem</h3>
                 <button type="button" onclick="document.getElementById('imageTermModal').style.display='none'" style="background:none; border:none; font-size:1.3rem; cursor:pointer; color:#64748b;">&times;</button>
             </div>
             <div style="font-size:0.84rem; color:#475569; margin-bottom:10px;"><strong id="imgTermStudentCourse"></strong></div>
-            <div style="max-height:240px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; font-size:0.88rem; color:#334155; white-space:pre-line; margin-bottom:16px;"><?php echo htmlspecialchars($imageTermText); ?></div>
-            <form method="POST" style="display:flex; gap:10px;">
+            <div id="imgTermFormattedBody" style="max-height:240px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; font-size:0.88rem; color:#334155; white-space:pre-line; line-height:1.5; margin-bottom:16px;"></div>
+            <form method="POST" style="display:flex; gap:8px; flex-wrap:wrap;">
                 <?php echo csrfField(); ?>
                 <input type="hidden" name="action" value="sign_image_term">
                 <input type="hidden" name="student_id" id="imgTermStudentId" value="">
                 <input type="hidden" name="course_id" id="imgTermCourseId" value="">
-                <button type="button" onclick="document.getElementById('imageTermModal').style.display='none'" class="g-btn" style="flex:1; background:#e2e8f0; color:#334155;">Cancelar</button>
-                <button type="submit" class="g-btn g-btn-primary" style="flex:1;"><i class="fas fa-check"></i> Aceitar e Assinar</button>
+                <a id="imgTermPdfLink" href="#" target="_blank" class="g-btn g-btn-outline" style="flex:1;"><i class="fas fa-file-pdf"></i> Abrir PDF</a>
+                <button type="button" onclick="document.getElementById('imageTermModal').style.display='none'" class="g-btn" style="background:#e2e8f0; color:#334155;">Cancelar</button>
+                <button type="submit" class="g-btn g-btn-primary" style="flex:1.2;"><i class="fas fa-check"></i> Aceitar e Assinar</button>
             </form>
         </div>
     </div>
@@ -621,10 +662,12 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
             };
         }
     });
-    function openImageTermModal(studentId, courseId, label) {
+    function openImageTermModal(studentId, courseId, label, formattedText) {
         document.getElementById('imgTermStudentId').value = studentId;
         document.getElementById('imgTermCourseId').value = courseId;
         document.getElementById('imgTermStudentCourse').textContent = label || '';
+        document.getElementById('imgTermFormattedBody').textContent = formattedText || '';
+        document.getElementById('imgTermPdfLink').href = '../includes/generate_contract_pdf.php?cid=' + courseId + '&sid=' + studentId + '&type=terms';
         document.getElementById('imageTermModal').style.display = 'flex';
     }
     function openTermModal(termId, studentId, title, content, studentName) {

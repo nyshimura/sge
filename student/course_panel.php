@@ -344,9 +344,7 @@ function filterStudentFinance(group, btn) {
                             <?php else: ?><span style="color:red; font-size:0.8rem;">Pendente</span><?php endif; ?>
                         </td>
                         <td>
-                            <?php if($enroll['contractAcceptedAt']): ?>
-                                <a href="../includes/generate_contract_pdf.php?cid=<?php echo $courseId; ?>&type=contract" target="_blank" class="btn-primary" style="padding:4px 8px; font-size:0.7rem;"><i class="fas fa-file-pdf"></i> PDF</a>
-                            <?php else: ?> - <?php endif; ?>
+                            <a href="../includes/generate_contract_pdf.php?cid=<?php echo $courseId; ?>&type=contract" target="_blank" class="btn-primary" style="padding:4px 8px; font-size:0.7rem;"><i class="fas fa-file-pdf"></i> PDF</a>
                         </td>
                     </tr>
                     <tr>
@@ -357,9 +355,7 @@ function filterStudentFinance(group, btn) {
                             <?php else: ?><span style="color:red; font-size:0.8rem;">Pendente</span><?php endif; ?>
                         </td>
                         <td>
-                            <?php if($enroll['termsAcceptedAt']): ?>
-                                <a href="../includes/generate_contract_pdf.php?cid=<?php echo $courseId; ?>&type=terms" target="_blank" class="btn-primary" style="padding:4px 8px; font-size:0.7rem;"><i class="fas fa-file-pdf"></i> PDF</a>
-                            <?php else: ?> - <?php endif; ?>
+                            <a href="../includes/generate_contract_pdf.php?cid=<?php echo $courseId; ?>&type=terms" target="_blank" class="btn-primary" style="padding:4px 8px; font-size:0.7rem;"><i class="fas fa-file-pdf"></i> PDF</a>
                         </td>
                     </tr>
                 </tbody>

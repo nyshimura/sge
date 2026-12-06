@@ -41,8 +41,23 @@ try {
 
 $targetStudentId = $currentUserId; 
 
-if (in_array($userRoleDb, ['admin', 'superadmin']) && isset($_GET['sid'])) {
-    $targetStudentId = (int)$_GET['sid'];
+if (isset($_GET['sid']) && (int)$_GET['sid'] > 0 && (int)$_GET['sid'] !== (int)$currentUserId) {
+    $reqSid = (int)$_GET['sid'];
+    if (in_array($userRoleDb, ['admin', 'superadmin'])) {
+        $targetStudentId = $reqSid;
+    } else {
+        require_once __DIR__ . '/guardian_helper.php';
+        $stG = $pdo->prepare("SELECT email, cpf FROM users WHERE id = ? LIMIT 1");
+        $stG->execute([$currentUserId]);
+        $gRow = $stG->fetch(PDO::FETCH_ASSOC) ?: [];
+        $gKids = getGuardianChildren($pdo, (int)$currentUserId, (string)($gRow['email'] ?? ''), (string)($gRow['cpf'] ?? ''));
+        foreach ($gKids as $gk) {
+            if ((int)$gk['id'] === $reqSid) {
+                $targetStudentId = $reqSid;
+                break;
+            }
+        }
+    }
 }
 
 // --- 2. RECEBIMENTO DE DADOS ---
@@ -160,6 +175,7 @@ $placeholders = [
 ];
 
 $finalText = strtr($rawText, $placeholders);
+$finalText = str_replace(['\\r\\n', '\\n', '\\r'], "\n", $finalText);
 $subs = ['–'=>'-', '—'=>'-', '“'=>'"', '”'=>'"', '‘'=>"'", '’'=>"'", '?'=>'-'];
 $finalText = str_replace("CLÁUSULA 3 ? DAS", "CLÁUSULA 3 - DAS", $finalText);
 $finalText = strtr($finalText, $subs);
