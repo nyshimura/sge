@@ -441,14 +441,11 @@ $renderRecebiveisContent = function () use ($periodLabel, $period, $year, $start
                 <table class="fin-table">
                     <thead>
                         <tr>
-                            <th width="40"><input type="checkbox" id="selectAll"></th>
-                            <th>Vencimento</th>
-                            <th>Aluno</th>
-                            <th>Curso</th>
+                            <th width="36" style="text-align:center;"><input type="checkbox" id="selectAll"></th>
+                            <th>Aluno / Turma / Venc.</th>
                             <th>Valor / Bolsa</th>
-                            <th>Meio</th>
-                            <th>Status</th>
-                            <th width="110">Ações</th>
+                            <th>Status / Meio</th>
+                            <th width="90" style="text-align:center;">Ações</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -460,16 +457,24 @@ $renderRecebiveisContent = function () use ($periodLabel, $period, $year, $start
                                 $stLabel = ($p['status'] === 'Pendente' && $isLateRow) ? 'Atrasado' : $p['status'];
                             ?>
                             <tr>
-                                <td><?php if($p['status'] != 'Pago'): ?><input type="checkbox" name="payment_ids[]" value="<?php echo $p['id']; ?>" class="pay-check"><?php endif; ?></td>
-                                <td style="font-variant-numeric: tabular-nums;"><?php echo date('d/m/Y', strtotime($p['dueDate'])); ?></td>
-                                <td><strong><?php echo htmlspecialchars($p['firstName'] . ' ' . $p['lastName']); ?></strong></td>
-                                <td><span class="badge-course"><?php echo htmlspecialchars($p['courseName']); ?></span></td>
+                                <td style="text-align:center;"><?php if($p['status'] != 'Pago'): ?><input type="checkbox" name="payment_ids[]" value="<?php echo $p['id']; ?>" class="pay-check"><?php endif; ?></td>
+                                <td>
+                                    <strong style="display:block; color:#0f172a; line-height:1.25;"><?php echo htmlspecialchars($p['firstName'] . ' ' . $p['lastName']); ?></strong>
+                                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:4px;">
+                                        <span class="badge-course" style="font-size:0.72rem; white-space:normal;"><?php echo htmlspecialchars($p['courseName']); ?></span>
+                                        <small style="color:#64748b; font-variant-numeric: tabular-nums;"><i class="far fa-calendar-alt"></i> <?php echo date('d/m/Y', strtotime($p['dueDate'])); ?></small>
+                                    </div>
+                                </td>
                                 <td style="font-variant-numeric: tabular-nums;">
                                     <?php echo sge_render_discounted_amount((float)$p['amount'], (float)($p['standard_fee'] ?? 0), isset($p['customMonthlyFee']) ? (float)$p['customMonthlyFee'] : null, (float)($p['scholarshipPercentage'] ?? 0)); ?>
                                 </td>
-                                <td><?php echo sge_render_payment_tag($p['method'] ?? null, $p['status']); ?></td>
-                                <td><span class="status-pill <?php echo $stClass; ?>"><?php echo $stLabel; ?></span></td>
                                 <td>
+                                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
+                                        <span class="status-pill <?php echo $stClass; ?>"><?php echo $stLabel; ?></span>
+                                        <?php echo sge_render_payment_tag($p['method'] ?? null, $p['status']); ?>
+                                    </div>
+                                </td>
+                                <td style="text-align:center;">
                                     <?php if($p['status'] != 'Pago'): ?>
                                         <button type="button" class="btn-icon" title="Confirmar Baixa" onclick="baixaIndividual(<?php echo $p['id']; ?>)"><i class="fas fa-check"></i></button>
                                     <?php else: ?>
@@ -482,7 +487,7 @@ $renderRecebiveisContent = function () use ($periodLabel, $period, $year, $start
                             </tr>
                             <?php endforeach; ?>
                         <?php else: ?>
-                            <tr><td colspan="8" style="text-align:center; padding: 30px; color:#999;">Nenhum lançamento encontrado para este filtro.</td></tr>
+                            <tr><td colspan="5" style="text-align:center; padding: 30px; color:#999;">Nenhum lançamento encontrado para este filtro.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
@@ -1657,6 +1662,12 @@ if ($isAjaxPost) {
 
 <style>
 .fin-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.88rem; box-sizing: border-box; background: #fff; }
+.fin-table { width: 100%; border-collapse: collapse; }
+.fin-table th, .fin-table td { padding: 11px 12px; vertical-align: middle; }
+@media (max-width: 768px) {
+    .fin-table th, .fin-table td { padding: 8px 6px; font-size: 0.82rem; }
+    .fin-method-tag { font-size: 0.7rem !important; padding: 2px 7px !important; }
+}
 .modal-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 9999; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
 .modal-content-custom { background: white; padding: 26px; border-radius: 12px; width: 92%; max-width: 420px; box-shadow: 0 10px 25px rgba(0,0,0,0.2); animation: fadeIn 0.25s ease; }
 .modal-icon-wrapper { width: 56px; height: 56px; background: #e8f5e9; border-radius: 50%; display: flex; align-items: center; justify-content: center; }

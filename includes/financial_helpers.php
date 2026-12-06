@@ -135,7 +135,7 @@ if (!function_exists('sge_compute_discount_info')) {
         }
 
         $isExempt = ($finalAmount <= 0.009) && ($base > 0 || $pct >= 99.9);
-        $hasDiscount = ($pct > 0.01) || ($base > 0 && $finalAmount < ($base - 0.01));
+        $hasDiscount = ($base > 0 && $finalAmount < ($base - 0.01));
         $discountAmount = $hasDiscount ? max(0.0, $base - $finalAmount) : 0.0;
 
         return [
