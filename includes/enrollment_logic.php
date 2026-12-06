@@ -43,7 +43,7 @@ function cancelarMatricula($pdo, $studentId, $courseId, $monthlyFee) {
             $dueDate = "$year-$month-$dayToUse";
             
             // Cria a cobrança da multa
-            $ins = $pdo->prepare("INSERT INTO payments (studentId, courseId, amount, dueDate, status, referenceDate, method, created_at) VALUES (?, ?, ?, ?, 'Pendente', ?, 'Boleto', NOW())");
+            $ins = $pdo->prepare("INSERT INTO payments (studentId, courseId, amount, dueDate, status, referenceDate, method, created_at) VALUES (?, ?, ?, ?, 'Pendente', ?, NULL, NOW())");
             
             // ReferenceDate usamos o dia 1 do mês da multa
             $refDate = $fineDate->format('Y-m-01');

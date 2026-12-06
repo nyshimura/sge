@@ -6,8 +6,13 @@ if (!function_exists('sge_normalize_payment_method')) {
     function sge_normalize_payment_method(?string $method, ?string $status = null): string
     {
         $raw = strtolower(trim((string)$method));
-        if ($raw === '' && strtolower(trim((string)$status)) === 'pago') {
+        $st = strtolower(trim((string)$status));
+        if ($raw === '' && $st === 'pago') {
             return 'legado';
+        }
+        // Cobranças em aberto antigas eram gravadas com 'Boleto' como placeholder padrão
+        if ($raw === 'boleto' && $st !== 'pago') {
+            return 'nao_informado';
         }
         $map = [
             'dinheiro'     => 'dinheiro',

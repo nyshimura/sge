@@ -117,7 +117,7 @@ $bellCount = count($bellAlerts);
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Professor - <?php echo htmlspecialchars($sysName); ?></title>
-    <link rel="icon" type="image/png" href="../assets/img/favicon.png">
+    <link rel="icon" type="image/png" href="../assets/img/favicon.png?v=3">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#8e44ad">
     <meta name="apple-mobile-web-app-capable" content="yes">

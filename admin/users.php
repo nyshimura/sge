@@ -86,6 +86,17 @@ try {
     $stmt->bindValue(':lim', $limit, PDO::PARAM_INT);
     $stmt->execute();
     $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $activeCoursesByUser = [];
+    if (!empty($users)) {
+        $uIds = array_map(fn($r) => (int)$r['id'], $users);
+        $phU = implode(',', array_fill(0, count($uIds), '?'));
+        $stEnr = $pdo->prepare("SELECT e.studentId, c.name FROM enrollments e JOIN courses c ON c.id = e.courseId WHERE e.status = 'Aprovada' AND e.studentId IN ($phU) ORDER BY c.name ASC");
+        $stEnr->execute($uIds);
+        foreach ($stEnr->fetchAll(PDO::FETCH_ASSOC) as $er) {
+            $activeCoursesByUser[(int)$er['studentId']][] = $er['name'];
+        }
+    }
 } catch (PDOException $e) {
     echo "<div class='content-wrapper'><div class='alert alert-danger'>Erro ao buscar usuários: " . htmlspecialchars($e->getMessage()) . "</div></div>";
     include '../includes/admin_footer.php';
@@ -265,8 +276,13 @@ function buildUsersQueryUrl($overrides = []) {
                         </td>
                         <td><span class="role-badge <?php echo $roleClass; ?>"><?php echo $label; ?></span></td>
                         <td>
-                            <?php if ((int)$u['active_courses'] > 0): ?>
-                                <span class="badge-courses-cnt"><?php echo (int)$u['active_courses']; ?> ativa(s)</span>
+                            <?php $uCourses = $activeCoursesByUser[(int)$u['id']] ?? []; ?>
+                            <?php if (!empty($uCourses)): ?>
+                                <div style="display:flex; flex-wrap:wrap; gap:4px; max-width:250px;">
+                                    <?php foreach ($uCourses as $cName): ?>
+                                        <span class="badge-courses-cnt" style="font-size:0.74rem; padding:2px 8px;"><?php echo htmlspecialchars($cName); ?></span>
+                                    <?php endforeach; ?>
+                                </div>
                             <?php else: ?>
                                 <span style="color:#cbd5e1;">-</span>
                             <?php endif; ?>

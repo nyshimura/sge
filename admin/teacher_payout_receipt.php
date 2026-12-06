@@ -38,7 +38,7 @@ $methodLabel = strtolower($payout['payment_method']) === 'dinheiro' ? 'Dinheiro 
 <head>
     <meta charset="UTF-8">
     <title>Recibo de Repasse - <?php echo htmlspecialchars($payout['receipt_code'] ?: ('#' . $payout['id'])); ?></title>
-    <link rel="icon" type="image/png" href="../assets/img/favicon.png">
+    <link rel="icon" type="image/png" href="../assets/img/favicon.png?v=3">
     <style>
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f1f5f9; color: #0f172a; margin: 0; padding: 30px; }
         .receipt-box { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 32px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); }
