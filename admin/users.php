@@ -233,6 +233,7 @@ function buildUsersQueryUrl($overrides = []) {
                             case 'student': $roleClass = 'badge-student'; $label = 'Aluno'; break;
                             case 'teacher': $roleClass = 'badge-teacher'; $label = 'Professor'; break;
                             case 'admin': $roleClass = 'badge-admin'; $label = 'Admin'; break;
+                            case 'contador': $roleClass = 'badge-teacher'; $label = 'Contador'; break;
                             case 'superadmin': $roleClass = 'badge-super'; $label = 'Super Admin'; break;
                         }
                     ?>

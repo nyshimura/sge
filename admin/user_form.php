@@ -148,6 +148,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     <option value="student" <?php echo $role == 'student' ? 'selected' : ''; ?>>Aluno</option>
                     <option value="teacher" <?php echo $role == 'teacher' ? 'selected' : ''; ?>>Professor</option>
                     <option value="admin" <?php echo $role == 'admin' ? 'selected' : ''; ?>>Administrador</option>
+                    <option value="contador" <?php echo $role == 'contador' ? 'selected' : ''; ?>>Contador (Fechamento)</option>
                     <option value="superadmin" <?php echo $role == 'superadmin' ? 'selected' : ''; ?>>Super Administrador</option>
                 </select>
             </div>

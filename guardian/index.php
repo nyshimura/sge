@@ -173,11 +173,13 @@ if (!empty($childIds)) {
         if ($row['status'] === 'Aprovada') $totalActiveCourses++;
     }
 
+    require_once '../includes/financial_helpers.php';
     $stPay = $pdo->prepare("
-        SELECT p.*, u.firstName, u.lastName, c.name AS course_name
+        SELECT p.*, u.firstName, u.lastName, c.name AS course_name, c.monthlyFee AS standard_fee, e.customMonthlyFee, e.scholarshipPercentage
         FROM payments p
         JOIN users u ON u.id = p.studentId
         JOIN courses c ON c.id = p.courseId
+        LEFT JOIN enrollments e ON e.studentId = p.studentId AND e.courseId = p.courseId
         WHERE p.studentId IN ($ph) AND p.status IN ('Pendente', 'Atrasado')
         ORDER BY p.dueDate ASC
     ");
@@ -433,7 +435,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
                                         <td><strong><?php echo htmlspecialchars(trim($pp['firstName'] . ' ' . $pp['lastName'])); ?></strong></td>
                                         <td><?php echo htmlspecialchars($pp['course_name']); ?></td>
                                         <td><?php echo date('d/m/Y', strtotime($pp['dueDate'])); ?></td>
-                                        <td><strong>R$ <?php echo number_format((float)$pp['amount'], 2, ',', '.'); ?></strong></td>
+                                        <td><?php echo sge_render_discounted_amount((float)$pp['amount'], (float)($pp['standard_fee'] ?? 0), isset($pp['customMonthlyFee']) ? (float)$pp['customMonthlyFee'] : null, (float)($pp['scholarshipPercentage'] ?? 0)); ?></td>
                                         <td style="text-align:right;">
                                             <a href="act_as.php?child_id=<?php echo (int)$pp['studentId']; ?>&to=course&cid=<?php echo (int)$pp['courseId']; ?>" class="g-btn g-btn-primary" style="padding:6px 12px; font-size:0.78rem;">
                                                 <i class="fas fa-qrcode"></i> Gerar PIX

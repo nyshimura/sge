@@ -29,6 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     $cpf = trim($_POST['cpf']);
     $address = trim($_POST['address']);
     $birthDate = $_POST['birthDate'];
+    $pixKey = trim($_POST['pix_key'] ?? '');
     
     // Calcula Idade
     $age = 0;
@@ -61,13 +62,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $sql = "UPDATE users SET 
                 firstName = :fn, lastName = :ln, email = :em, phone = :ph, 
                 rg = :rg, cpf = :cpf, address = :addr, 
-                birthDate = :bd, age = :age,
+                birthDate = :bd, age = :age, pix_key = :pix,
                 guardianName = :gn, guardianPhone = :gp, guardianEmail = :ge, guardianRG = :grg, guardianCPF = :gcpf";
         
         $params = [
             ':fn' => $firstName, ':ln' => $lastName, ':em' => $email, ':ph' => $phone,
             ':rg' => $rg, ':cpf' => $cpf, ':addr' => $address,
-            ':bd' => $birthDate, ':age' => $age,
+            ':bd' => $birthDate, ':age' => $age, ':pix' => ($pixKey !== '' ? $pixKey : null),
             ':gn' => $guardianName, ':gp' => $guardianPhone, ':ge' => $guardianEmail, ':grg' => $guardianRG, ':gcpf' => $guardianCPF,
             ':uid' => $userId
         ];
@@ -286,6 +287,11 @@ if ($role == 'admin' || $role == 'superadmin') {
                 <div class="form-group span-2"><label>Endereço Completo</label><input type="text" name="address" class="form-control-profile" value="<?php echo htmlspecialchars($user['address']); ?>"></div>
                 <div class="form-group"><label>Data de Nascimento</label><input type="date" id="birthDate" name="birthDate" class="form-control-profile" value="<?php echo htmlspecialchars($user['birthDate']); ?>" required></div>
                 <div class="form-group"><label>Idade Atual</label><input type="text" id="ageDisplay" class="form-control-profile" value="<?php echo htmlspecialchars($user['age']); ?>" readonly></div>
+                <div class="form-group span-2">
+                    <label><i class="fas fa-qrcode" style="color:#0f766e;"></i> Chave Pix (para recebimento de repasses)</label>
+                    <input type="text" name="pix_key" class="form-control-profile" value="<?php echo htmlspecialchars($user['pix_key'] ?? ''); ?>" placeholder="CPF, e-mail, telefone ou chave aleatória">
+                    <small style="color:#64748b; font-size:12px;">Se preenchida, a administração já visualiza automaticamente ao registrar seus repasses via Pix.</small>
+                </div>
             </div>
 
             <div id="guardian-section">

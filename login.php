@@ -152,6 +152,7 @@ function redirectUser($role) {
     $role = trim(strtolower($role));
     switch ($role) {
         case 'admin': case 'superadmin': header("Location: admin/index.php"); break;
+        case 'contador': header("Location: admin/financial_closing.php"); break;
         case 'teacher': header("Location: teacher/index.php"); break;
         case 'guardian': header("Location: guardian/index.php"); break;
         default: header("Location: student/index.php"); break;

@@ -79,8 +79,9 @@ $pageTitle = $enroll['name'];
 
 // 2. Busca Financeiro
 $financials = [];
+require_once '../includes/financial_helpers.php';
 try {
-    $stmtPay = $pdo->prepare("SELECT * FROM payments WHERE studentId = :sid AND courseId = :cid ORDER BY dueDate ASC");
+    $stmtPay = $pdo->prepare("SELECT p.*, c.monthlyFee AS standard_fee, e.customMonthlyFee, e.scholarshipPercentage FROM payments p JOIN courses c ON c.id = p.courseId LEFT JOIN enrollments e ON e.studentId = p.studentId AND e.courseId = p.courseId WHERE p.studentId = :sid AND p.courseId = :cid ORDER BY p.dueDate ASC");
     $stmtPay->execute([':sid' => $studentId, ':cid' => $courseId]);
     $financials = $stmtPay->fetchAll();
 } catch (Exception $e) { $financials = []; }
@@ -304,7 +305,7 @@ function filterStudentFinance(group, btn) {
                         <span class="ref">Mensalidade - <?php echo date('m/Y', strtotime($pay['referenceDate'])); ?></span>
                     </div>
                     <div class="finance-status-box">
-                        <span class="finance-amount">R$ <?php echo number_format($pay['amount'], 2, ',', '.'); ?></span>
+                        <span class="finance-amount"><?php echo sge_render_discounted_amount((float)$pay['amount'], (float)($pay['standard_fee'] ?? 0), isset($pay['customMonthlyFee']) ? (float)$pay['customMonthlyFee'] : null, (float)($pay['scholarshipPercentage'] ?? 0)); ?></span>
                         <span class="finance-status <?php echo $statusClass; ?>"><?php echo $statusLabel; ?></span>
                         <?php if(in_array($pay['status'], ['Pendente', 'Atrasado'])): ?>
                             <button class="btn-pix-small" onclick="abrirPix(<?php echo $pay['id']; ?>, '<?php echo number_format($pay['amount'], 2, ',', '.'); ?>')"><i class="fas fa-qrcode"></i> Pagar</button>

@@ -1,34 +1,47 @@
 <?php
 // admin/financial.php
 $pageTitle = "Gestão Financeira";
-include '../includes/admin_header.php';
+$isAjaxRepasses = (isset($_GET['ajax_repasses']) && $_GET['ajax_repasses'] === '1');
+$isAjaxRecebiveis = (isset($_GET['ajax_recebiveis']) && $_GET['ajax_recebiveis'] === '1');
+if ($isAjaxRepasses || $isAjaxRecebiveis) {
+    require_once '../config/database.php';
+    require_once '../includes/functions.php';
+    checkLogin();
+} else {
+    include '../includes/admin_header.php';
+}
+require_once '../includes/financial_helpers.php';
 
 checkRole(['admin', 'superadmin']);
 
+$currentUserId = (int)($_SESSION['user_id'] ?? 0);
+
 // --- CONFIGURAÇÃO DE FILTROS ---
 $scope = isset($_GET['scope']) ? $_GET['scope'] : 'period'; // 'period' | 'open_all'
-$period = isset($_GET['period']) ? $_GET['period'] : (int)date('m'); 
+$period = isset($_GET['period']) ? $_GET['period'] : (int)date('m');
 $year = isset($_GET['year']) ? (int)$_GET['year'] : (int)date('Y');
 $courseFilter = isset($_GET['courseId']) ? (int)$_GET['courseId'] : 0;
 $teacherFilter = isset($_GET['teacherId']) ? (int)$_GET['teacherId'] : 0;
 $statusFilter = isset($_GET['status']) ? $_GET['status'] : 'ALL';
+$methodFilter = isset($_GET['method']) ? $_GET['method'] : 'ALL';
+$scholarshipFilter = isset($_GET['scholarship']) ? $_GET['scholarship'] : 'ALL';
 $searchStudent = isset($_GET['q']) ? trim($_GET['q']) : '';
+$activeTab = isset($_GET['tab']) && in_array($_GET['tab'], ['recebiveis', 'despesas', 'caixa', 'repasses'], true) ? $_GET['tab'] : 'recebiveis';
 
 // --- DEFINIÇÃO DO INTERVALO DE DATAS ---
 $startMonth = 1;
 $endMonth = 12;
 $periodLabel = "Ano de $year";
 
-// Array de tradução dos meses
 $mesesPT = [
-    1 => 'Janeiro', 2 => 'Fevereiro', 3 => 'Março', 4 => 'Abril', 
-    5 => 'Maio', 6 => 'Junho', 7 => 'Julho', 8 => 'Agosto', 
+    1 => 'Janeiro', 2 => 'Fevereiro', 3 => 'Março', 4 => 'Abril',
+    5 => 'Maio', 6 => 'Junho', 7 => 'Julho', 8 => 'Agosto',
     9 => 'Setembro', 10 => 'Outubro', 11 => 'Novembro', 12 => 'Dezembro'
 ];
 
 if (is_numeric($period)) {
-    $startMonth = (int)$period;
-    $endMonth = (int)$period;
+    $startMonth = max(1, min(12, (int)$period));
+    $endMonth = $startMonth;
     $periodLabel = $mesesPT[$startMonth] . " de " . $year;
 } else {
     switch ($period) {
@@ -42,33 +55,150 @@ if (is_numeric($period)) {
     }
 }
 
-// --- PROCESSAMENTO: BAIXA EM MASSA ---
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'bulk_pay') {
+$rangeStartDate = sprintf('%04d-%02d-01', $year, $startMonth);
+$rangeEndDate = date('Y-m-t', strtotime(sprintf('%04d-%02d-01', $year, $endMonth)));
+$closingMonthParam = sprintf('%04d-%02d', $year, $endMonth);
+
+// --- PROCESSAMENTO DE AÇÕES POST ---
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
+    $postAction = $_POST['action'];
     if (!verifyCsrfToken()) {
-        $msgType = "danger"; $msgContent = "Token de segurança inválido. Recarregue a página e tente novamente.";
-    } elseif (!empty($_POST['payment_ids']) && is_array($_POST['payment_ids'])) {
-        $ids = array_values(array_filter(array_map('intval', $_POST['payment_ids']), fn($v) => $v > 0));
+        $msgType = "danger";
+        $msgContent = "Token de segurança inválido. Recarregue a página e tente novamente.";
+    } elseif ($postAction === 'bulk_pay') {
+        $activeTab = 'recebiveis';
+        $ids = (!empty($_POST['payment_ids']) && is_array($_POST['payment_ids']))
+            ? array_values(array_filter(array_map('intval', $_POST['payment_ids']), fn($v) => $v > 0))
+            : [];
+        $allowedMethods = ['dinheiro', 'pix_manual', 'mercadopago', 'cartao', 'isencao'];
+        $payMethod = in_array($_POST['payment_method'] ?? '', $allowedMethods, true) ? $_POST['payment_method'] : 'dinheiro';
+        $payNotes = trim($_POST['payment_notes'] ?? '');
+
         if (!empty($ids)) {
-            $payDate = date('Y-m-d H:i:s');
+            $now = date('Y-m-d H:i:s');
             $placeholders = implode(',', array_fill(0, count($ids), '?'));
             try {
-                $stmtBulk = $pdo->prepare("UPDATE payments SET status = 'Pago', paymentDate = ? WHERE id IN ($placeholders) AND status != 'Pago'");
-                $stmtBulk->execute(array_merge([$payDate], $ids));
-                $msgType = "success"; $msgContent = "Pagamentos baixados com sucesso!";
+                $stmtBulk = $pdo->prepare("UPDATE payments SET status = 'Pago', paymentDate = ?, method = ?, settled_by = ?, settled_at = ?, notes = COALESCE(NULLIF(?, ''), notes) WHERE id IN ($placeholders) AND status != 'Pago'");
+                $stmtBulk->execute(array_merge([date('Y-m-d'), $payMethod, $currentUserId, $now, $payNotes], $ids));
+                $msgType = "success";
+                $msgContent = "Baixa registrada com sucesso (" . count($ids) . " lançamento(s) via " . sge_payment_method_meta($payMethod)['label'] . ").";
             } catch (Exception $e) {
-                $msgType = "danger"; $msgContent = "Erro: " . htmlspecialchars($e->getMessage());
+                $msgType = "danger";
+                $msgContent = "Erro ao registrar baixa: " . htmlspecialchars($e->getMessage());
             }
+        }
+    } elseif ($postAction === 'add_expense') {
+        $activeTab = 'despesas';
+        $desc = trim($_POST['exp_description'] ?? '');
+        $cat = trim($_POST['exp_category'] ?? 'Outros');
+        $amt = (float)str_replace(',', '.', str_replace('.', '', $_POST['exp_amount'] ?? '0'));
+        if ($amt <= 0 && is_numeric($_POST['exp_amount'] ?? null)) {
+            $amt = (float)$_POST['exp_amount'];
+        }
+        $due = $_POST['exp_due_date'] ?? date('Y-m-d');
+        $expStatus = ($_POST['exp_status'] ?? 'Pendente') === 'Pago' ? 'Pago' : 'Pendente';
+        $expMethod = trim($_POST['exp_method'] ?? 'dinheiro');
+        $expNotes = trim($_POST['exp_notes'] ?? '');
+
+        if ($desc === '' || $amt <= 0) {
+            $msgType = "danger";
+            $msgContent = "Informe a descrição e um valor válido para a despesa.";
+        } else {
+            try {
+                $paidAt = $expStatus === 'Pago' ? date('Y-m-d H:i:s') : null;
+                $paidBy = $expStatus === 'Pago' ? $currentUserId : null;
+                $stExp = $pdo->prepare("INSERT INTO financial_expenses (description, category, amount, due_date, paid_at, status, payment_method, created_by, paid_by, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stExp->execute([$desc, $cat, $amt, $due, $paidAt, $expStatus, $expStatus === 'Pago' ? $expMethod : null, $currentUserId, $paidBy, $expNotes]);
+                $msgType = "success";
+                $msgContent = "Despesa \"" . htmlspecialchars($desc) . "\" registrada com sucesso.";
+            } catch (Exception $e) {
+                $msgType = "danger";
+                $msgContent = "Erro ao salvar despesa: " . htmlspecialchars($e->getMessage());
+            }
+        }
+    } elseif ($postAction === 'pay_expense') {
+        $activeTab = 'despesas';
+        $expId = (int)($_POST['expense_id'] ?? 0);
+        $expMethod = trim($_POST['exp_pay_method'] ?? 'dinheiro');
+        if ($expId > 0) {
+            $st = $pdo->prepare("UPDATE financial_expenses SET status = 'Pago', paid_at = NOW(), paid_by = ?, payment_method = ? WHERE id = ? AND status = 'Pendente'");
+            $st->execute([$currentUserId, $expMethod, $expId]);
+            $msgType = "success";
+            $msgContent = "Despesa marcada como paga via " . sge_payment_method_meta($expMethod)['label'] . ".";
+        }
+    } elseif ($postAction === 'cancel_expense') {
+        $activeTab = 'despesas';
+        $expId = (int)($_POST['expense_id'] ?? 0);
+        if ($expId > 0) {
+            $st = $pdo->prepare("UPDATE financial_expenses SET status = 'Cancelado' WHERE id = ?");
+            $st->execute([$expId]);
+            $msgType = "success";
+            $msgContent = "Despesa cancelada.";
+        }
+    } elseif ($postAction === 'add_cash_movement') {
+        $activeTab = 'caixa';
+        $movType = $_POST['mov_type'] ?? 'transferencia';
+        $allowedTypes = ['entrada', 'saida', 'transferencia', 'deposito_banco'];
+        if (!in_array($movType, $allowedTypes, true)) $movType = 'transferencia';
+        $originBox = $_POST['origin_box'] ?? 'caixa_fisico';
+        $destBox = $_POST['destination_box'] ?? null;
+        if ($movType === 'deposito_banco') {
+            $originBox = 'caixa_fisico';
+            $destBox = 'conta_digital';
+        } elseif ($movType === 'entrada' || $movType === 'saida') {
+            $destBox = null;
+        }
+        $movAmt = (float)str_replace(',', '.', str_replace('.', '', $_POST['mov_amount'] ?? '0'));
+        if ($movAmt <= 0 && is_numeric($_POST['mov_amount'] ?? null)) {
+            $movAmt = (float)$_POST['mov_amount'];
+        }
+        $movDesc = trim($_POST['mov_description'] ?? '');
+        $movDate = !empty($_POST['mov_date']) ? ($_POST['mov_date'] . ' ' . date('H:i:s')) : date('Y-m-d H:i:s');
+        $movNotes = trim($_POST['mov_notes'] ?? '');
+
+        if ($movAmt <= 0 || $movDesc === '') {
+            $msgType = "danger";
+            $msgContent = "Informe descrição e valor válido para a movimentação de caixa.";
+        } elseif ($movType === 'transferencia' && $originBox === $destBox) {
+            $msgType = "danger";
+            $msgContent = "Na transferência entre caixas, a origem e o destino precisam ser diferentes.";
+        } else {
+            $stMov = $pdo->prepare("INSERT INTO cash_movements (type, origin_box, destination_box, amount, description, movement_date, created_by, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            $stMov->execute([$movType, $originBox, $destBox, $movAmt, $movDesc, $movDate, $currentUserId, $movNotes]);
+            $msgType = "success";
+            $msgContent = "Movimentação de caixa registrada com sucesso.";
+        }
+    } elseif ($postAction === 'pay_teacher_payout') {
+        $activeTab = 'repasses';
+        $tId = (int)($_POST['payout_teacher_id'] ?? 0);
+        $refMonth = preg_match('/^\d{4}-\d{2}$/', $_POST['payout_ref_month'] ?? '') ? $_POST['payout_ref_month'] : $closingMonthParam;
+        $grossAmt = (float)($_POST['payout_gross_amount'] ?? 0);
+        $paidAmt = (float)str_replace(',', '.', str_replace('.', '', $_POST['payout_amount'] ?? '0'));
+        if ($paidAmt <= 0 && is_numeric($_POST['payout_amount'] ?? null)) {
+            $paidAmt = (float)$_POST['payout_amount'];
+        }
+        $payMethod = ($_POST['payout_method'] ?? 'pix') === 'dinheiro' ? 'dinheiro' : 'pix';
+        $pixKey = trim($_POST['payout_pix_key'] ?? '');
+        $notes = trim($_POST['payout_notes'] ?? '');
+
+        if ($tId <= 0 || $paidAmt <= 0) {
+            $msgType = "danger";
+            $msgContent = "Informe o profissional e um valor válido para o repasse.";
+        } else {
+            $receiptCode = 'REP-' . date('Ymd') . '-' . strtoupper(substr(bin2hex(random_bytes(3)), 0, 6));
+            $stPay = $pdo->prepare("INSERT INTO teacher_payouts (teacher_id, reference_month, gross_amount, paid_amount, payment_method, pix_key_used, paid_at, paid_by, receipt_code, notes) VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?)");
+            $stPay->execute([$tId, $refMonth, $grossAmt, $paidAmt, $payMethod, $payMethod === 'pix' ? $pixKey : null, $currentUserId, $receiptCode, $notes]);
+            $msgType = "success";
+            $msgContent = "Repasse registrado com sucesso via " . ($payMethod === 'dinheiro' ? 'Dinheiro' : 'Pix') . " (Recibo: $receiptCode).";
         }
     }
 }
 
-// Alerta global de pendências de anos anteriores (para nunca ficarem invisíveis na virada do ano)
+// Alerta global de pendências de anos anteriores
 $stmtPrevOpen = $pdo->query("SELECT COUNT(*) as qty, COALESCE(SUM(amount), 0) as total FROM payments WHERE status IN ('Pendente', 'Atrasado') AND YEAR(dueDate) < YEAR(CURRENT_DATE())");
 $prevOpenSummary = $stmtPrevOpen->fetch(PDO::FETCH_ASSOC);
 
 // --- CONSULTAS SQL ---
-
-// Parâmetros base
 $paramsFilter = [':y' => $year, ':start' => $startMonth, ':end' => $endMonth];
 
 // 1. DADOS PARA O GRÁFICO DE EVOLUÇÃO
@@ -76,7 +206,7 @@ $sqlChart = "SELECT
                 MONTH(p.dueDate) as month_num,
                 SUM(p.amount) as total_expected,
                 SUM(CASE WHEN p.status = 'Pago' THEN p.amount ELSE 0 END) as total_paid,
-                SUM(CASE WHEN p.status = 'Pendente' AND p.dueDate < CURRENT_DATE() THEN p.amount ELSE 0 END) as total_late,
+                SUM(CASE WHEN p.status = 'Atrasado' OR (p.status = 'Pendente' AND p.dueDate < CURRENT_DATE()) THEN p.amount ELSE 0 END) as total_late,
                 SUM(CASE WHEN p.status = 'Pendente' AND p.dueDate >= CURRENT_DATE() THEN p.amount ELSE 0 END) as total_open
              FROM payments p
              LEFT JOIN course_teachers ct ON p.courseId = ct.courseId
@@ -92,17 +222,11 @@ $stmtChart = $pdo->prepare($sqlChart);
 $stmtChart->execute($paramsFilter);
 $chartDataRaw = $stmtChart->fetchAll(PDO::FETCH_ASSOC);
 
-// Prepara arrays para o JavaScript
-$monthsLabels = [];
-$dataPaid = [];
-$dataLate = [];
-$dataOpen = [];
-
+$monthsLabels = []; $dataPaid = []; $dataLate = []; $dataOpen = [];
+$pt_months_short = [1=>'Jan',2=>'Fev',3=>'Mar',4=>'Abr',5=>'Mai',6=>'Jun',7=>'Jul',8=>'Ago',9=>'Set',10=>'Out',11=>'Nov',12=>'Dez'];
 for ($m = $startMonth; $m <= $endMonth; $m++) {
     $found = false;
-    $pt_months_short = [1=>'Jan',2=>'Fev',3=>'Mar',4=>'Abr',5=>'Mai',6=>'Jun',7=>'Jul',8=>'Ago',9=>'Set',10=>'Out',11=>'Nov',12=>'Dez'];
     $monthsLabels[] = $pt_months_short[$m];
-
     foreach ($chartDataRaw as $row) {
         if ($row['month_num'] == $m) {
             $dataPaid[] = $row['total_paid'];
@@ -115,11 +239,15 @@ for ($m = $startMonth; $m <= $endMonth; $m++) {
     if (!$found) { $dataPaid[] = 0; $dataLate[] = 0; $dataOpen[] = 0; }
 }
 
-// 2. LISTA DETALHADA
-$sqlPay = "SELECT p.*, u.firstName, u.lastName, c.name as courseName 
+// 2. LISTA DETALHADA DE MENSALIDADES (COM BOLSAS E AUDITORIA DE BAIXA)
+$sqlPay = "SELECT p.*, u.firstName, u.lastName, c.name as courseName,
+                  c.monthlyFee AS standard_fee, e.customMonthlyFee, e.scholarshipPercentage,
+                  su.firstName AS settledFirstName, su.lastName AS settledLastName
            FROM payments p
            JOIN users u ON p.studentId = u.id
-           JOIN courses c ON p.courseId = c.id";
+           JOIN courses c ON p.courseId = c.id
+           LEFT JOIN enrollments e ON e.studentId = p.studentId AND e.courseId = p.courseId
+           LEFT JOIN users su ON su.id = p.settled_by";
 
 $wherePay = [];
 $paramsList = [];
@@ -143,6 +271,23 @@ if ($statusFilter === 'OPEN') {
     $wherePay[] = "p.status = 'Pago'";
 }
 
+if ($methodFilter !== 'ALL') {
+    if ($methodFilter === 'pix_manual') {
+        $wherePay[] = "LOWER(COALESCE(p.method,'')) IN ('pix_manual','pix','pix manual')";
+    } elseif ($methodFilter === 'dinheiro') {
+        $wherePay[] = "LOWER(COALESCE(p.method,'')) IN ('dinheiro','cash','especie','espécie')";
+    } else {
+        $wherePay[] = "LOWER(COALESCE(p.method,'')) = :mfilter";
+        $paramsList[':mfilter'] = strtolower($methodFilter);
+    }
+}
+
+if ($scholarshipFilter === 'ONLY_DISCOUNT') {
+    $wherePay[] = "(COALESCE(e.scholarshipPercentage, 0) > 0 OR p.amount < COALESCE(NULLIF(e.customMonthlyFee, 0), c.monthlyFee))";
+} elseif ($scholarshipFilter === 'EXEMPT') {
+    $wherePay[] = "(p.amount <= 0.009 OR COALESCE(e.scholarshipPercentage, 0) >= 100)";
+}
+
 if ($searchStudent !== '') {
     $wherePay[] = "CONCAT(u.firstName, ' ', COALESCE(u.lastName, '')) LIKE :q";
     $paramsList[':q'] = '%' . $searchStudent . '%';
@@ -160,9 +305,104 @@ $stmt = $pdo->prepare($sqlPay);
 $stmt->execute($paramsList);
 $payments = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// 3. REPASSES
+$renderRecebiveisContent = function () use ($periodLabel, $period, $year, $startMonth, $endMonth, $payments) {
+    ?>
+    <div id="recebiveisMeta" data-period="<?php echo htmlspecialchars((string)$period); ?>" data-year="<?php echo (int)$year; ?>" data-start-month="<?php echo (int)$startMonth; ?>" data-end-month="<?php echo (int)$endMonth; ?>"></div>
+    <form method="POST" id="bulkForm">
+        <?php echo csrfField(); ?>
+        <input type="hidden" name="action" value="bulk_pay">
+        <input type="hidden" name="payment_method" id="bulkMethodInput" value="dinheiro">
+        <input type="hidden" name="payment_notes" id="bulkNotesInput" value="">
+        <div class="ux-card" style="padding: 0; overflow: hidden; border-top-left-radius: 0;">
+            <div style="padding:12px 18px; border-bottom:1px solid #e2e8f0; background:#f8fafc; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <div>
+                    <h4 style="margin:0; color:#0f172a;">Mensalidades (<?php echo htmlspecialchars($periodLabel); ?>)</h4>
+                    <small style="color:#64748b;"><?php echo count($payments); ?> lançamento(s) encontrado(s)</small>
+                </div>
+                <div class="fin-month-nav" style="display:inline-flex; align-items:center; gap:6px; background:#fff; border:1px solid #cbd5e1; padding:4px 8px; border-radius:8px;">
+                    <button type="button" onclick="loadRecebiveisMonth(-1)" title="Mês anterior" style="background:#f1f5f9; border:none; width:28px; height:28px; border-radius:6px; cursor:pointer; color:#334155; display:inline-flex; align-items:center; justify-content:center;">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <span style="font-size:0.84rem; font-weight:700; color:#0f172a; min-width:130px; text-align:center;">
+                        <?php echo htmlspecialchars($periodLabel); ?>
+                    </span>
+                    <button type="button" onclick="loadRecebiveisMonth(1)" title="Próximo mês" style="background:#f1f5f9; border:none; width:28px; height:28px; border-radius:6px; cursor:pointer; color:#334155; display:inline-flex; align-items:center; justify-content:center;">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+                    <button type="button" onclick="loadRecebiveisAll()" title="Ver Ano Todo" style="background:<?php echo ($period === 'ALL') ? '#2563eb' : '#f1f5f9'; ?>; color:<?php echo ($period === 'ALL') ? '#fff' : '#334155'; ?>; border:none; padding:5px 9px; border-radius:6px; font-size:0.76rem; font-weight:600; cursor:pointer;">
+                        Ano Todo
+                    </button>
+                </div>
+            </div>
+            <div class="table-responsive">
+                <table class="fin-table">
+                    <thead>
+                        <tr>
+                            <th width="40"><input type="checkbox" id="selectAll"></th>
+                            <th>Vencimento</th>
+                            <th>Aluno</th>
+                            <th>Curso</th>
+                            <th>Valor / Bolsa</th>
+                            <th>Meio</th>
+                            <th>Status</th>
+                            <th width="110">Ações</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if(count($payments) > 0): ?>
+                            <?php foreach($payments as $p): ?>
+                            <?php
+                                $isLateRow = ($p['status'] === 'Atrasado' || ($p['status'] === 'Pendente' && $p['dueDate'] < date('Y-m-d')));
+                                $stClass = ($p['status'] == 'Pago') ? 'st-paid' : ($isLateRow ? 'st-late' : 'st-pending');
+                                $stLabel = ($p['status'] === 'Pendente' && $isLateRow) ? 'Atrasado' : $p['status'];
+                            ?>
+                            <tr>
+                                <td><?php if($p['status'] != 'Pago'): ?><input type="checkbox" name="payment_ids[]" value="<?php echo $p['id']; ?>" class="pay-check"><?php endif; ?></td>
+                                <td style="font-variant-numeric: tabular-nums;"><?php echo date('d/m/Y', strtotime($p['dueDate'])); ?></td>
+                                <td><strong><?php echo htmlspecialchars($p['firstName'] . ' ' . $p['lastName']); ?></strong></td>
+                                <td><span class="badge-course"><?php echo htmlspecialchars($p['courseName']); ?></span></td>
+                                <td style="font-variant-numeric: tabular-nums;">
+                                    <?php echo sge_render_discounted_amount((float)$p['amount'], (float)($p['standard_fee'] ?? 0), isset($p['customMonthlyFee']) ? (float)$p['customMonthlyFee'] : null, (float)($p['scholarshipPercentage'] ?? 0)); ?>
+                                </td>
+                                <td><?php echo sge_render_payment_tag($p['method'] ?? null, $p['status']); ?></td>
+                                <td><span class="status-pill <?php echo $stClass; ?>"><?php echo $stLabel; ?></span></td>
+                                <td>
+                                    <?php if($p['status'] != 'Pago'): ?>
+                                        <button type="button" class="btn-icon" title="Confirmar Baixa" onclick="baixaIndividual(<?php echo $p['id']; ?>)"><i class="fas fa-check"></i></button>
+                                    <?php else: ?>
+                                        <small class="text-muted" title="<?php echo !empty($p['settledFirstName']) ? 'Baixa por ' . htmlspecialchars($p['settledFirstName']) : ''; ?>">
+                                            <?php echo !empty($p['paymentDate']) ? date('d/m', strtotime($p['paymentDate'])) : 'Pago'; ?>
+                                            <?php if(!empty($p['settledFirstName'])): ?><br><span style="font-size:0.7rem;">por <?php echo htmlspecialchars($p['settledFirstName']); ?></span><?php endif; ?>
+                                        </small>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        <?php else: ?>
+                            <tr><td colspan="8" style="text-align:center; padding: 30px; color:#999;">Nenhum lançamento encontrado para este filtro.</td></tr>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div id="bulkActions" class="bulk-bar">
+            <span><b id="selectedCount">0</b> selecionados</span>
+            <button type="button" class="btn-bulk" onclick="baixaEmMassa()">
+                <i class="fas fa-check-double"></i> Baixar Selecionados
+            </button>
+        </div>
+    </form>
+    <?php
+};
+
+if ($isAjaxRecebiveis) {
+    $renderRecebiveisContent();
+    exit;
+}
+
+// 3. REPASSES (CÁLCULO + HISTÓRICO PAGO)
 $sqlComm = "SELECT 
-                u.firstName, u.lastName, c.name as courseName,
+                u.id AS teacher_id, u.firstName, u.lastName, COALESCE(u.pix_key, '') AS pix_key, c.id AS course_id, c.name as courseName,
                 ct.commissionRate,
                 SUM(p.amount) as total_collected,
                 (SUM(p.amount) * (ct.commissionRate / 100)) as commission_value
@@ -171,8 +411,8 @@ $sqlComm = "SELECT
             JOIN users u ON ct.teacherId = u.id
             JOIN courses c ON p.courseId = c.id
             WHERE p.status = 'Pago' 
-            AND YEAR(p.dueDate) = :y 
-            AND MONTH(p.dueDate) BETWEEN :start AND :end";
+            AND YEAR(COALESCE(p.paymentDate, p.dueDate)) = :y 
+            AND MONTH(COALESCE(p.paymentDate, p.dueDate)) BETWEEN :start AND :end";
 
 if ($courseFilter > 0) $sqlComm .= " AND p.courseId = :cid";
 if ($teacherFilter > 0) $sqlComm .= " AND ct.teacherId = :tid";
@@ -180,27 +420,222 @@ if ($teacherFilter > 0) $sqlComm .= " AND ct.teacherId = :tid";
 $sqlComm .= " GROUP BY u.id, c.id, ct.commissionRate HAVING commission_value > 0";
 
 $stmtComm = $pdo->prepare($sqlComm);
-$stmtComm->execute($paramsFilter); 
+$stmtComm->execute($paramsFilter);
 $commissions = $stmtComm->fetchAll(PDO::FETCH_ASSOC);
 
-// 4. TOTAIS GERAIS
-$totalExpected = 0; $totalPaid = 0; $totalLate = 0;
+// Agrupa comissão por professor e cruza com teacher_payouts no período
+$commByTeacher = [];
+foreach ($commissions as $c) {
+    $tid = (int)$c['teacher_id'];
+    if (!isset($commByTeacher[$tid])) {
+        $commByTeacher[$tid] = [
+            'teacher_id' => $tid,
+            'name' => trim($c['firstName'] . ' ' . $c['lastName']),
+            'pix_key' => trim((string)($c['pix_key'] ?? '')),
+            'courses' => [],
+            'total_collected' => 0.0,
+            'commission_total' => 0.0,
+            'paid_total' => 0.0,
+        ];
+    }
+    $commByTeacher[$tid]['courses'][] = $c['courseName'] . ' (' . number_format((float)$c['commissionRate'], 0) . '%)';
+    $commByTeacher[$tid]['total_collected'] += (float)$c['total_collected'];
+    $commByTeacher[$tid]['commission_total'] += (float)$c['commission_value'];
+}
+
+$stPayouts = $pdo->prepare("
+    SELECT tp.*, u.firstName, u.lastName, pb.firstName AS paidByFirst
+    FROM teacher_payouts tp
+    JOIN users u ON u.id = tp.teacher_id
+    LEFT JOIN users pb ON pb.id = tp.paid_by
+    WHERE DATE(tp.paid_at) BETWEEN :s AND :e
+    ORDER BY tp.paid_at DESC
+");
+$stPayouts->execute([':s' => $rangeStartDate, ':e' => $rangeEndDate]);
+$payoutHistory = $stPayouts->fetchAll(PDO::FETCH_ASSOC);
+
+$totalPayoutsPaidPeriod = 0.0;
+foreach ($payoutHistory as $phRow) {
+    $totalPayoutsPaidPeriod += (float)$phRow['paid_amount'];
+    $tid = (int)$phRow['teacher_id'];
+    if (isset($commByTeacher[$tid])) {
+        $commByTeacher[$tid]['paid_total'] += (float)$phRow['paid_amount'];
+    }
+}
+
+$renderRepassesContent = function () use ($periodLabel, $period, $year, $startMonth, $endMonth, $closingMonthParam, $commByTeacher, $payoutHistory) {
+    ?>
+    <div id="repassesMeta" data-period="<?php echo htmlspecialchars((string)$period); ?>" data-year="<?php echo (int)$year; ?>" data-start-month="<?php echo (int)$startMonth; ?>" data-end-month="<?php echo (int)$endMonth; ?>" data-closing-month="<?php echo htmlspecialchars($closingMonthParam); ?>"></div>
+    <div class="ux-card" style="padding: 0; overflow: hidden; margin-bottom: 18px;">
+        <div style="padding:14px 18px; border-bottom:1px solid #e2e8f0; background:#f8fafc; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <div>
+                <h4 style="margin:0; color:#0f172a;">Comissões Apuradas (<?php echo htmlspecialchars($periodLabel); ?>)</h4>
+                <small style="color:#64748b;">Calculado sobre mensalidades pagas no período selecionado.</small>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <div class="fin-month-nav" style="display:inline-flex; align-items:center; gap:6px; background:#fff; border:1px solid #cbd5e1; padding:4px 8px; border-radius:8px;">
+                    <button type="button" onclick="loadRepassesMonth(-1)" title="Mês anterior" style="background:#f1f5f9; border:none; width:28px; height:28px; border-radius:6px; cursor:pointer; color:#334155; display:inline-flex; align-items:center; justify-content:center;">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <span style="font-size:0.84rem; font-weight:700; color:#0f172a; min-width:130px; text-align:center;">
+                        <?php echo htmlspecialchars($periodLabel); ?>
+                    </span>
+                    <button type="button" onclick="loadRepassesMonth(1)" title="Próximo mês" style="background:#f1f5f9; border:none; width:28px; height:28px; border-radius:6px; cursor:pointer; color:#334155; display:inline-flex; align-items:center; justify-content:center;">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+                    <button type="button" onclick="loadRepassesAll()" title="Ver Ano Todo" style="background:<?php echo ($period === 'ALL') ? '#2563eb' : '#f1f5f9'; ?>; color:<?php echo ($period === 'ALL') ? '#fff' : '#334155'; ?>; border:none; padding:5px 9px; border-radius:6px; font-size:0.76rem; font-weight:600; cursor:pointer;">
+                        Ano Todo
+                    </button>
+                </div>
+                <button type="button" class="btn-bulk" style="background:#16a34a; color:#fff; border:none; padding:8px 14px; border-radius:8px; font-size:0.84rem; font-weight:600; cursor:pointer;" onclick="openManualPayoutModal()">
+                    <i class="fas fa-plus"></i> Registrar Repasse Manual (Pix / Dinheiro)
+                </button>
+            </div>
+        </div>
+        <div class="table-responsive">
+            <table class="fin-table">
+                <thead>
+                    <tr><th>Profissional</th><th>Cursos</th><th>Arrecadado</th><th>Comissão Bruta</th><th>Já Pago</th><th>Saldo a Repassar</th><th>Ação</th></tr>
+                </thead>
+                <tbody>
+                    <?php if(!empty($commByTeacher)): ?>
+                        <?php foreach($commByTeacher as $ctRow): ?>
+                        <?php $remaining = max(0, $ctRow['commission_total'] - $ctRow['paid_total']); ?>
+                        <tr>
+                            <td><strong><?php echo htmlspecialchars($ctRow['name']); ?></strong></td>
+                            <td><small><?php echo htmlspecialchars(implode(', ', $ctRow['courses'])); ?></small></td>
+                            <td>R$ <?php echo number_format($ctRow['total_collected'], 2, ',', '.'); ?></td>
+                            <td><strong>R$ <?php echo number_format($ctRow['commission_total'], 2, ',', '.'); ?></strong></td>
+                            <td style="color:#15803d;">R$ <?php echo number_format($ctRow['paid_total'], 2, ',', '.'); ?></td>
+                            <td style="color:<?php echo $remaining > 0.01 ? '#b45309' : '#15803d'; ?>; font-weight:700;">
+                                <?php echo $remaining > 0.01 ? 'R$ ' . number_format($remaining, 2, ',', '.') : 'Quitado ✓'; ?>
+                            </td>
+                            <td>
+                                <?php if ($remaining > 0.01): ?>
+                                    <button type="button" class="btn-bulk" style="background:#16a34a; color:#fff; border:none; padding:6px 12px; border-radius:6px; font-size:0.8rem; cursor:pointer;"
+                                        onclick="openPayoutModal(<?php echo (int)$ctRow['teacher_id']; ?>, '<?php echo htmlspecialchars($ctRow['name'], ENT_QUOTES); ?>', <?php echo number_format($ctRow['commission_total'], 2, '.', ''); ?>, <?php echo number_format($remaining, 2, '.', ''); ?>, '<?php echo htmlspecialchars($ctRow['pix_key'], ENT_QUOTES); ?>')">
+                                        <i class="fas fa-hand-holding-usd"></i> Pagar Repasse
+                                    </button>
+                                <?php else: ?>
+                                    <span class="status-pill st-paid">Pago</span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <tr><td colspan="7" style="text-align:center; padding: 30px; color:#64748b;">
+                            Sem comissões apuradas para <strong><?php echo htmlspecialchars($periodLabel); ?></strong>.<br>
+                            <small>Use as setas acima para navegar entre os meses, selecione <strong>Ano Todo</strong>, ou clique em <strong>Registrar Repasse Manual</strong>.</small>
+                        </td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="ux-card" style="padding: 0; overflow: hidden;">
+        <div style="padding:14px 18px; border-bottom:1px solid #e2e8f0; background:#f8fafc;">
+            <h4 style="margin:0; color:#0f172a;">Histórico de Repasses Pagos (Pix e Dinheiro)</h4>
+        </div>
+        <div class="table-responsive">
+            <table class="fin-table">
+                <thead>
+                    <tr><th>Data</th><th>Profissional</th><th>Competência</th><th>Meio</th><th>Valor Pago</th><th>Recibo</th></tr>
+                </thead>
+                <tbody>
+                    <?php if (!empty($payoutHistory)): ?>
+                        <?php foreach ($payoutHistory as $phRow): ?>
+                            <tr>
+                                <td><?php echo date('d/m/Y H:i', strtotime($phRow['paid_at'])); ?></td>
+                                <td><strong><?php echo htmlspecialchars($phRow['firstName'] . ' ' . $phRow['lastName']); ?></strong></td>
+                                <td><?php echo htmlspecialchars($phRow['reference_month']); ?></td>
+                                <td><?php echo sge_render_payment_tag($phRow['payment_method'], 'Pago'); ?></td>
+                                <td><strong style="color:#15803d;">R$ <?php echo number_format((float)$phRow['paid_amount'], 2, ',', '.'); ?></strong></td>
+                                <td>
+                                    <a href="teacher_payout_receipt.php?id=<?php echo (int)$phRow['id']; ?>" target="_blank" class="badge-course" style="text-decoration:none;">
+                                        <i class="fas fa-print"></i> <?php echo htmlspecialchars($phRow['receipt_code'] ?: ('#' . $phRow['id'])); ?>
+                                    </a>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <tr><td colspan="6" style="text-align:center; padding:30px; color:#999;">Nenhum repasse pago registrado neste período.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php
+};
+
+if ($isAjaxRepasses) {
+    $renderRepassesContent();
+    exit;
+}
+
+// 4. DESPESAS DO PERÍODO
+$stExpList = $pdo->prepare("
+    SELECT fe.*, uc.firstName AS createdByFirst
+    FROM financial_expenses fe
+    LEFT JOIN users uc ON uc.id = fe.created_by
+    WHERE (fe.due_date BETWEEN :s AND :e OR DATE(fe.paid_at) BETWEEN :s2 AND :e2)
+    ORDER BY FIELD(fe.status, 'Pendente', 'Pago', 'Cancelado'), fe.due_date ASC
+");
+$stExpList->execute([':s' => $rangeStartDate, ':e' => $rangeEndDate, ':s2' => $rangeStartDate, ':e2' => $rangeEndDate]);
+$expensesList = $stExpList->fetchAll(PDO::FETCH_ASSOC);
+
+$totalExpensesPaid = 0.0;
+$totalExpensesOpen = 0.0;
+foreach ($expensesList as $exp) {
+    if ($exp['status'] === 'Pago') $totalExpensesPaid += (float)$exp['amount'];
+    elseif ($exp['status'] === 'Pendente') $totalExpensesOpen += (float)$exp['amount'];
+}
+
+// 5. CAIXA FÍSICO E MOVIMENTAÇÕES
+$cashSummary = sge_get_physical_cash_summary($pdo, $rangeStartDate, $rangeEndDate);
+$stMovList = $pdo->prepare("
+    SELECT cm.*, u.firstName AS userFirst
+    FROM cash_movements cm
+    LEFT JOIN users u ON u.id = cm.created_by
+    WHERE DATE(cm.movement_date) BETWEEN :s AND :e
+    ORDER BY cm.movement_date DESC
+");
+$stMovList->execute([':s' => $rangeStartDate, ':e' => $rangeEndDate]);
+$cashMovements = $stMovList->fetchAll(PDO::FETCH_ASSOC);
+
+// 6. TOTAIS GERAIS, BOLSAS E QUEBRA POR MEIO DE PAGAMENTO
+$totalExpected = 0.0; $totalPaid = 0.0; $totalLate = 0.0;
+$totalDiscountImpact = 0.0; $scholarshipStudents = [];
+$paidByMethod = ['dinheiro' => 0.0, 'pix_manual' => 0.0, 'mercadopago' => 0.0, 'cartao' => 0.0, 'isencao' => 0.0, 'inter' => 0.0, 'legado' => 0.0];
 $chartCourses = [];
 
 foreach ($payments as $p) {
-    $totalExpected += $p['amount'];
-    if ($p['status'] == 'Pago') {
-        $totalPaid += $p['amount'];
-        $cName = $p['courseName'];
-        if (!isset($chartCourses[$cName])) $chartCourses[$cName] = 0;
-        $chartCourses[$cName] += $p['amount'];
+    $amt = (float)$p['amount'];
+    $totalExpected += $amt;
+
+    $discInfo = sge_compute_discount_info($amt, (float)($p['standard_fee'] ?? 0), isset($p['customMonthlyFee']) ? (float)$p['customMonthlyFee'] : null, (float)($p['scholarshipPercentage'] ?? 0));
+    if ($discInfo['has_discount']) {
+        $totalDiscountImpact += $discInfo['discount_amount'];
+        $scholarshipStudents[(int)$p['studentId']] = true;
     }
-    if ($p['status'] == 'Pendente' && $p['dueDate'] < date('Y-m-d')) $totalLate += $p['amount'];
+
+    if ($p['status'] === 'Pago') {
+        $totalPaid += $amt;
+        $cName = $p['courseName'];
+        $chartCourses[$cName] = ($chartCourses[$cName] ?? 0) + $amt;
+        $mKey = sge_normalize_payment_method($p['method'] ?? null, $p['status']);
+        if (!isset($paidByMethod[$mKey])) $paidByMethod[$mKey] = 0.0;
+        $paidByMethod[$mKey] += $amt;
+    }
+    if ($p['status'] === 'Atrasado' || ($p['status'] === 'Pendente' && $p['dueDate'] < date('Y-m-d'))) {
+        $totalLate += $amt;
+    }
 }
 
-$totalCommissions = 0; 
-foreach ($commissions as $c) $totalCommissions += $c['commission_value'];
+$totalCommissions = 0.0;
+foreach ($commissions as $c) $totalCommissions += (float)$c['commission_value'];
 $delinquencyRate = ($totalExpected > 0) ? ($totalLate / $totalExpected) * 100 : 0;
+$netCashFlow = $totalPaid - $totalExpensesPaid - $totalPayoutsPaidPeriod;
 
 $labelsCourses = array_keys($chartCourses);
 $dataCourses = array_values($chartCourses);
@@ -209,14 +644,17 @@ $dataCourses = array_values($chartCourses);
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
 <div class="content-wrapper">
-    <div style="max-width: 1200px; margin: 0 auto;">
-        
+    <div style="max-width: 1240px; margin: 0 auto;">
+
         <div class="financial-header profile-header">
             <div class="page-title">
                 <h2>Gestão Financeira</h2>
-                <p>Análise de receitas e repasses a profissionais</p>
+                <p>Receitas, bolsas, caixa físico, despesas, repasses e fechamento mensal</p>
             </div>
-            <div class="header-actions">
+            <div class="header-actions" style="display:flex; gap:10px; flex-wrap:wrap;">
+                <a href="financial_closing.php?month=<?php echo urlencode($closingMonthParam); ?>" class="btn-bulk" style="background:#0f172a; color:#fff; text-decoration:none; padding:9px 15px; border-radius:8px; font-size:0.86rem; font-weight:600; display:inline-flex; align-items:center; gap:7px;">
+                    <i class="fas fa-file-invoice-dollar"></i> Fechamento Mensal (Contador)
+                </a>
                 <a href="index.php" class="btn-back"><i class="fas fa-arrow-left"></i> Voltar</a>
             </div>
         </div>
@@ -241,6 +679,7 @@ $dataCourses = array_values($chartCourses);
 
         <div class="ux-card filter-card">
             <form method="GET" class="filter-bar" style="flex-wrap: wrap;">
+                <input type="hidden" name="tab" id="filterTabInput" value="<?php echo htmlspecialchars($activeTab); ?>">
                 <div class="filter-group">
                     <i class="fas fa-layer-group"></i>
                     <select name="scope" class="clean-select" onchange="this.form.submit()">
@@ -270,9 +709,9 @@ $dataCourses = array_values($chartCourses);
                         </optgroup>
                     </select>
                 </div>
-                
+
                 <div class="filter-separator"></div>
-                
+
                 <div class="filter-group">
                     <i class="fas fa-history"></i>
                     <select name="year" class="clean-select" onchange="this.form.submit()" <?php echo ($scope === 'open_all') ? 'disabled' : ''; ?>>
@@ -295,35 +734,60 @@ $dataCourses = array_values($chartCourses);
                 <div class="filter-separator"></div>
 
                 <div class="filter-group">
-                    <i class="fas fa-search"></i>
-                    <input type="text" name="q" value="<?php echo htmlspecialchars($searchStudent); ?>" placeholder="Buscar aluno..." class="clean-select" style="min-width:140px;" onchange="this.form.submit()">
+                    <i class="fas fa-wallet"></i>
+                    <select name="method" class="clean-select" onchange="this.form.submit()">
+                        <option value="ALL" <?php echo ($methodFilter === 'ALL') ? 'selected' : ''; ?>>Todos Meios</option>
+                        <option value="dinheiro" <?php echo ($methodFilter === 'dinheiro') ? 'selected' : ''; ?>>Dinheiro</option>
+                        <option value="pix_manual" <?php echo ($methodFilter === 'pix_manual') ? 'selected' : ''; ?>>Pix</option>
+                        <option value="mercadopago" <?php echo ($methodFilter === 'mercadopago') ? 'selected' : ''; ?>>Mercado Pago</option>
+                        <option value="cartao" <?php echo ($methodFilter === 'cartao') ? 'selected' : ''; ?>>Cartão</option>
+                        <option value="isencao" <?php echo ($methodFilter === 'isencao') ? 'selected' : ''; ?>>Isenção</option>
+                    </select>
                 </div>
-                
+
                 <div class="filter-separator"></div>
-                
+
+                <div class="filter-group">
+                    <i class="fas fa-award"></i>
+                    <select name="scholarship" class="clean-select" onchange="this.form.submit()">
+                        <option value="ALL" <?php echo ($scholarshipFilter === 'ALL') ? 'selected' : ''; ?>>Todas Matrículas</option>
+                        <option value="ONLY_DISCOUNT" <?php echo ($scholarshipFilter === 'ONLY_DISCOUNT') ? 'selected' : ''; ?>>Com Bolsa/Desconto</option>
+                        <option value="EXEMPT" <?php echo ($scholarshipFilter === 'EXEMPT') ? 'selected' : ''; ?>>Isentos (100%)</option>
+                    </select>
+                </div>
+
+                <div class="filter-separator"></div>
+
+                <div class="filter-group">
+                    <i class="fas fa-search"></i>
+                    <input type="text" name="q" value="<?php echo htmlspecialchars($searchStudent); ?>" placeholder="Buscar aluno..." class="clean-select" style="min-width:130px;" onchange="this.form.submit()">
+                </div>
+
+                <div class="filter-separator"></div>
+
                 <div class="filter-group">
                     <i class="fas fa-book"></i>
                     <select name="courseId" class="clean-select" onchange="this.form.submit()">
                         <option value="0">Todos os Cursos</option>
-                        <?php 
+                        <?php
                         $courses = $pdo->query("SELECT id, name FROM courses ORDER BY name ASC")->fetchAll();
-                        foreach($courses as $c){ $sel = ($courseFilter == $c['id']) ? 'selected' : ''; echo "<option value='{$c['id']}' $sel>{$c['name']}</option>"; }
+                        foreach($courses as $c){ $sel = ($courseFilter == $c['id']) ? 'selected' : ''; echo "<option value='{$c['id']}' $sel>" . htmlspecialchars($c['name']) . "</option>"; }
                         ?>
                     </select>
                 </div>
-                
+
                 <div class="filter-separator"></div>
-                
-                <div class="filter-group" style="flex-grow: 2;">
+
+                <div class="filter-group" style="flex-grow: 1;">
                     <i class="fas fa-user-tie"></i>
                     <select name="teacherId" class="clean-select" style="width: 100%;" onchange="this.form.submit()">
                         <option value="0">Todos os Profissionais</option>
-                        <?php 
+                        <?php
                         $professionals = $pdo->query("SELECT DISTINCT u.id, u.firstName, u.lastName, u.role FROM users u JOIN course_teachers ct ON u.id = ct.teacherId ORDER BY u.firstName ASC")->fetchAll();
                         foreach($professionals as $prof){
                             $sel = ($teacherFilter == $prof['id']) ? 'selected' : '';
                             $roleLabel = ($prof['role'] !== 'teacher') ? " (".ucfirst($prof['role']).")" : "";
-                            echo "<option value='{$prof['id']}' $sel>{$prof['firstName']} {$prof['lastName']}{$roleLabel}</option>";
+                            echo "<option value='{$prof['id']}' $sel>" . htmlspecialchars($prof['firstName'] . ' ' . $prof['lastName'] . $roleLabel) . "</option>";
                         }
                         ?>
                     </select>
@@ -331,16 +795,39 @@ $dataCourses = array_values($chartCourses);
             </form>
         </div>
 
-        <div class="kpi-row">
-            <div class="kpi-card-fin blue"><label>Previsto</label><h3>R$ <?php echo number_format($totalExpected, 2, ',', '.'); ?></h3></div>
-            <div class="kpi-card-fin green"><label>Arrecadado</label><h3>R$ <?php echo number_format($totalPaid, 2, ',', '.'); ?></h3></div>
-            <div class="kpi-card-fin red"><label>Inadimplência</label><h3 style="color: #e74c3c;">R$ <?php echo number_format($totalLate, 2, ',', '.'); ?></h3><small style="color: #e74c3c;"><?php echo number_format($delinquencyRate, 1); ?>% do período</small></div>
-            <div class="kpi-card-fin orange"><label>Total Comissões</label><h3>R$ <?php echo number_format($totalCommissions, 2, ',', '.'); ?></h3><small>A repassar</small></div>
+        <div class="kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
+            <div class="kpi-card-fin blue">
+                <label>Previsto no Período</label>
+                <h3>R$ <?php echo number_format($totalExpected, 2, ',', '.'); ?></h3>
+                <small style="color:#6d28d9; font-weight:600;">
+                    <i class="fas fa-award"></i> <?php echo count($scholarshipStudents); ?> bolsista(s) · R$ <?php echo number_format($totalDiscountImpact, 2, ',', '.'); ?> abatidos
+                </small>
+            </div>
+            <div class="kpi-card-fin green">
+                <label>Arrecadado</label>
+                <h3>R$ <?php echo number_format($totalPaid, 2, ',', '.'); ?></h3>
+                <small style="color:#15803d;">Dinheiro: R$ <?php echo number_format($paidByMethod['dinheiro'], 2, ',', '.'); ?> · Digital: R$ <?php echo number_format($totalPaid - $paidByMethod['dinheiro'], 2, ',', '.'); ?></small>
+            </div>
+            <div class="kpi-card-fin red">
+                <label>Inadimplência</label>
+                <h3 style="color: #e74c3c;">R$ <?php echo number_format($totalLate, 2, ',', '.'); ?></h3>
+                <small style="color: #e74c3c;"><?php echo number_format($delinquencyRate, 1); ?>% do período</small>
+            </div>
+            <div class="kpi-card-fin orange">
+                <label>Caixa Físico (Espécie)</label>
+                <h3 style="color: <?php echo $cashSummary['current_balance'] >= 0 ? '#0f766e' : '#dc2626'; ?>;">R$ <?php echo number_format($cashSummary['current_balance'], 2, ',', '.'); ?></h3>
+                <small>Saldo atual em dinheiro vivo</small>
+            </div>
+            <div class="kpi-card-fin" style="border-left-color: <?php echo $netCashFlow >= 0 ? '#2563eb' : '#dc2626'; ?>;">
+                <label>Saldo Líquido (Período)</label>
+                <h3 style="color: <?php echo $netCashFlow >= 0 ? '#1e40af' : '#dc2626'; ?>;">R$ <?php echo number_format($netCashFlow, 2, ',', '.'); ?></h3>
+                <small>Entradas − Despesas − Repasses pagos</small>
+            </div>
         </div>
 
         <div class="charts-row">
             <div class="ux-card" style="padding: 20px;">
-                <h4 style="margin-top:0; color:#555;">Análise Financeira (<?php echo $periodLabel; ?>)</h4>
+                <h4 style="margin-top:0; color:#555;">Análise Financeira (<?php echo htmlspecialchars($periodLabel); ?>)</h4>
                 <div style="height: 250px;"><canvas id="chartEvolucao"></canvas></div>
             </div>
             <div class="ux-card" style="padding: 20px;">
@@ -358,200 +845,607 @@ $dataCourses = array_values($chartCourses);
         <?php if (isset($msgType)): ?><div class="alert-float alert-<?php echo $msgType; ?>" style="margin-bottom: 20px;"><i class="fas fa-info-circle"></i> <?php echo $msgContent; ?></div><?php endif; ?>
 
         <div class="tab-container">
-            <button class="tab-btn active" onclick="openTab(event, 'recebiveis')"><i class="fas fa-user-graduate"></i> Mensalidades</button>
-            <button class="tab-btn" onclick="openTab(event, 'repasses')"><i class="fas fa-chalkboard-teacher"></i> Repasses (Comissões)</button>
+            <button type="button" class="tab-btn <?php echo $activeTab === 'recebiveis' ? 'active' : ''; ?>" onclick="openTab(event, 'recebiveis')"><i class="fas fa-user-graduate"></i> Mensalidades</button>
+            <button type="button" class="tab-btn <?php echo $activeTab === 'despesas' ? 'active' : ''; ?>" onclick="openTab(event, 'despesas')"><i class="fas fa-receipt"></i> Despesas / Contas</button>
+            <button type="button" class="tab-btn <?php echo $activeTab === 'caixa' ? 'active' : ''; ?>" onclick="openTab(event, 'caixa')"><i class="fas fa-cash-register"></i> Fluxo de Caixa & Dinheiro Vivo</button>
+            <button type="button" class="tab-btn <?php echo $activeTab === 'repasses' ? 'active' : ''; ?>" onclick="openTab(event, 'repasses')"><i class="fas fa-chalkboard-teacher"></i> Repasses (Comissões)</button>
         </div>
 
-        <div id="recebiveis" class="tab-content active">
-            <form method="POST" id="bulkForm">
-                <?php echo csrfField(); ?>
-                <input type="hidden" name="action" value="bulk_pay">
-                <div class="ux-card" style="padding: 0; overflow: hidden; border-top-left-radius: 0;">
-                    <div class="table-responsive">
-                        <table class="fin-table">
-                            <thead>
-                                <tr>
-                                    <th width="40"><input type="checkbox" id="selectAll"></th>
-                                    <th>Vencimento</th>
-                                    <th>Aluno</th>
-                                    <th>Curso</th>
-                                    <th>Valor</th>
-                                    <th>Status</th>
-                                    <th width="100">Ações</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php if(count($payments) > 0): ?>
-                                    <?php foreach($payments as $p): ?>
-                                    <?php $isLateRow = ($p['status'] === 'Atrasado' || ($p['status'] === 'Pendente' && $p['dueDate'] < date('Y-m-d'))); $stClass = ($p['status'] == 'Pago') ? 'st-paid' : ($isLateRow ? 'st-late' : 'st-pending'); $stLabel = ($p['status'] === 'Pendente' && $isLateRow) ? 'Atrasado' : $p['status']; ?>
-                                    <tr>
-                                        <td><?php if($p['status'] != 'Pago'): ?><input type="checkbox" name="payment_ids[]" value="<?php echo $p['id']; ?>" class="pay-check"><?php endif; ?></td>
-                                        <td style="font-variant-numeric: tabular-nums;"><?php echo date('d/m/Y', strtotime($p['dueDate'])); ?></td>
-                                        <td><strong><?php echo htmlspecialchars($p['firstName'] . ' ' . $p['lastName']); ?></strong></td>
-                                        <td><span class="badge-course"><?php echo htmlspecialchars($p['courseName']); ?></span></td>
-                                        <td style="font-variant-numeric: tabular-nums;">R$ <?php echo number_format($p['amount'], 2, ',', '.'); ?></td>
-                                        <td><span class="status-pill <?php echo $stClass; ?>"><?php echo $stLabel; ?></span></td>
-                                        <td>
-                                            <?php if($p['status'] != 'Pago'): ?>
-                                                <button type="button" class="btn-icon" onclick="baixaIndividual(<?php echo $p['id']; ?>)"><i class="fas fa-check"></i></button>
-                                            <?php else: ?>
-                                                <small class="text-muted"><?php echo date('d/m', strtotime($p['paymentDate'])); ?></small>
-                                            <?php endif; ?>
-                                        </td>
-                                    </tr>
-                                    <?php endforeach; ?>
-                                <?php else: ?>
-                                    <tr><td colspan="7" style="text-align:center; padding: 30px; color:#999;">Nenhum lançamento encontrado para este filtro.</td></tr>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
+        <!-- ABA 1: MENSALIDADES -->
+        <div id="recebiveis" class="tab-content <?php echo $activeTab === 'recebiveis' ? 'active' : ''; ?>">
+            <?php $renderRecebiveisContent(); ?>
+        </div>
+
+        <!-- ABA 2: DESPESAS / CONTAS A PAGAR -->
+        <div id="despesas" class="tab-content <?php echo $activeTab === 'despesas' ? 'active' : ''; ?>">
+            <div class="ux-card" style="padding: 18px; margin-bottom: 16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+                    <div>
+                        <h4 style="margin:0; color:#0f172a;"><i class="fas fa-plus-circle" style="color:#2563eb;"></i> Lançar Despesa / Compra de Insumos</h4>
+                        <small style="color:#64748b;">Em aberto no período: <strong>R$ <?php echo number_format($totalExpensesOpen, 2, ',', '.'); ?></strong> · Pagas: <strong>R$ <?php echo number_format($totalExpensesPaid, 2, ',', '.'); ?></strong></small>
                     </div>
                 </div>
-                <div id="bulkActions" class="bulk-bar">
-                    <span><b id="selectedCount">0</b> selecionados</span>
-                    <button type="button" class="btn-bulk" onclick="baixaEmMassa()">
-                        <i class="fas fa-check-double"></i> Baixar Selecionados
-                    </button>
-                </div>
-            </form>
-        </div>
+                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end;">
+                    <?php echo csrfField(); ?>
+                    <input type="hidden" name="action" value="add_expense">
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Descrição</label>
+                        <input type="text" name="exp_description" required placeholder="Ex: Papelaria / Energia" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                        <select name="exp_category" class="fin-input">
+                            <option value="Insumos">Insumos / Materiais</option>
+                            <option value="Aluguel">Aluguel / Condomínio</option>
+                            <option value="Utilidades">Água / Luz / Internet</option>
+                            <option value="Manutenção">Manutenção</option>
+                            <option value="Impostos">Impostos / Taxas</option>
+                            <option value="Outros">Outros</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor (R$)</label>
+                        <input type="text" name="exp_amount" required placeholder="0,00" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Vencimento</label>
+                        <input type="date" name="exp_due_date" value="<?php echo date('Y-m-d'); ?>" required class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Situação</label>
+                        <select name="exp_status" class="fin-input" onchange="document.getElementById('expMethodWrap').style.display = (this.value === 'Pago') ? 'block' : 'none';">
+                            <option value="Pago">Já Pago</option>
+                            <option value="Pendente">A Pagar</option>
+                        </select>
+                    </div>
+                    <div id="expMethodWrap">
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Pago com</label>
+                        <select name="exp_method" class="fin-input">
+                            <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                            <option value="pix_manual">Pix</option>
+                            <option value="cartao">Cartão</option>
+                            <option value="boleto">Boleto</option>
+                            <option value="transferencia">Transferência</option>
+                        </select>
+                    </div>
+                    <div>
+                        <button type="submit" class="btn-bulk" style="width:100%; background:#2563eb; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                            <i class="fas fa-save"></i> Salvar Despesa
+                        </button>
+                    </div>
+                </form>
+            </div>
 
-        <div id="repasses" class="tab-content">
-            <div class="ux-card" style="padding: 0; overflow: hidden; border-top-left-radius: 0;">
+            <div class="ux-card" style="padding: 0; overflow: hidden;">
                 <div class="table-responsive">
                     <table class="fin-table">
                         <thead>
-                            <tr><th>Profissional</th><th>Curso</th><th>Total Pago pelos Alunos</th><th>Comissão (%)</th><th>Valor Líquido</th></tr>
+                            <tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th>Valor</th><th>Meio</th><th>Status</th><th width="140">Ações</th></tr>
                         </thead>
                         <tbody>
-                            <?php if(count($commissions) > 0): ?>
-                                <?php foreach($commissions as $c): ?>
-                                <tr>
-                                    <td><strong><?php echo htmlspecialchars($c['firstName'] . ' ' . $c['lastName']); ?></strong></td>
-                                    <td><?php echo htmlspecialchars($c['courseName']); ?></td>
-                                    <td>R$ <?php echo number_format($c['total_collected'], 2, ',', '.'); ?></td>
-                                    <td><?php echo number_format($c['commissionRate'], 1); ?>%</td>
-                                    <td style="color: #27ae60; font-weight:bold;">R$ <?php echo number_format($c['commission_value'], 2, ',', '.'); ?></td>
-                                </tr>
+                            <?php if (!empty($expensesList)): ?>
+                                <?php foreach ($expensesList as $exp): ?>
+                                    <tr>
+                                        <td><?php echo date('d/m/Y', strtotime($exp['due_date'])); ?></td>
+                                        <td><strong><?php echo htmlspecialchars($exp['description']); ?></strong></td>
+                                        <td><span class="badge-course"><?php echo htmlspecialchars($exp['category']); ?></span></td>
+                                        <td><strong>R$ <?php echo number_format((float)$exp['amount'], 2, ',', '.'); ?></strong></td>
+                                        <td><?php echo $exp['status'] === 'Pago' ? sge_render_payment_tag($exp['payment_method'] ?? 'dinheiro', 'Pago') : '—'; ?></td>
+                                        <td>
+                                            <?php $eCls = $exp['status'] === 'Pago' ? 'st-paid' : ($exp['status'] === 'Cancelado' ? 'st-pending' : 'st-late'); ?>
+                                            <span class="status-pill <?php echo $eCls; ?>"><?php echo htmlspecialchars($exp['status']); ?></span>
+                                        </td>
+                                        <td style="display:flex; gap:6px;">
+                                            <?php if ($exp['status'] === 'Pendente'): ?>
+                                                <button type="button" class="btn-icon" title="Pagar Despesa" onclick="openPayExpenseModal(<?php echo (int)$exp['id']; ?>, '<?php echo htmlspecialchars($exp['description'], ENT_QUOTES); ?>')"><i class="fas fa-check"></i></button>
+                                                <form method="POST" style="display:inline;" onsubmit="return confirm('Cancelar esta despesa?');">
+                                                    <?php echo csrfField(); ?>
+                                                    <input type="hidden" name="action" value="cancel_expense">
+                                                    <input type="hidden" name="expense_id" value="<?php echo (int)$exp['id']; ?>">
+                                                    <button type="submit" class="btn-icon" style="color:#dc2626;" title="Cancelar"><i class="fas fa-times"></i></button>
+                                                </form>
+                                            <?php else: ?>
+                                                <small class="text-muted"><?php echo !empty($exp['paid_at']) ? date('d/m/Y', strtotime($exp['paid_at'])) : '—'; ?></small>
+                                            <?php endif; ?>
+                                        </td>
+                                    </tr>
                                 <?php endforeach; ?>
                             <?php else: ?>
-                                <tr><td colspan="5" style="text-align:center; padding: 30px; color:#999;">Sem repasses para o profissional ou período selecionado.</td></tr>
+                                <tr><td colspan="7" style="text-align:center; padding:30px; color:#999;">Nenhuma despesa lançada neste período.</td></tr>
                             <?php endif; ?>
                         </tbody>
                     </table>
                 </div>
             </div>
         </div>
+
+        <!-- ABA 3: FLUXO DE CAIXA & DINHEIRO VIVO -->
+        <div id="caixa" class="tab-content <?php echo $activeTab === 'caixa' ? 'active' : ''; ?>">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:16px; margin-bottom:16px;">
+                <div class="ux-card" style="padding:18px; border-left:4px solid #16a34a;">
+                    <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-money-bill-wave" style="color:#16a34a;"></i> Caixa Físico (Dinheiro Vivo)</h4>
+                    <div style="font-size:0.88rem; color:#334155; display:flex; flex-direction:column; gap:6px;">
+                        <div style="display:flex; justify-content:space-between;"><span>+ Mensalidades em dinheiro (período):</span><strong style="color:#15803d;">R$ <?php echo number_format($cashSummary['period']['in_tuition'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between;"><span>+ Reforços / Transf. recebidas:</span><strong>R$ <?php echo number_format($cashSummary['period']['in_movements'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between;"><span>− Repasses em dinheiro (professores):</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_payouts'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between;"><span>− Despesas em dinheiro (insumos/etc):</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_expenses'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between;"><span>− Transferências / Depósitos:</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_movements'], 2, ',', '.'); ?></strong></div>
+                        <hr style="border:none; border-top:1px solid #e2e8f0; margin:4px 0;">
+                        <div style="display:flex; justify-content:space-between; font-size:1rem;"><span><strong>Saldo Atual em Espécie:</strong></span><strong style="color:#0f766e;">R$ <?php echo number_format($cashSummary['current_balance'], 2, ',', '.'); ?></strong></div>
+                    </div>
+                </div>
+
+                <div class="ux-card" style="padding:18px; border-left:4px solid #2563eb;">
+                    <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-tags" style="color:#2563eb;"></i> Entradas por Meio de Pagamento</h4>
+                    <div style="display:flex; flex-direction:column; gap:8px; font-size:0.88rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('dinheiro', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['dinheiro'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('pix_manual', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['pix_manual'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('mercadopago', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['mercadopago'], 2, ',', '.'); ?></strong></div>
+                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('cartao', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['cartao'], 2, ',', '.'); ?></strong></div>
+                        <?php if ($paidByMethod['inter'] > 0): ?>
+                            <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('inter', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['inter'], 2, ',', '.'); ?></strong></div>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+
+            <div class="ux-card" style="padding:18px; margin-bottom:16px;">
+                <h4 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-exchange-alt" style="color:#0f766e;"></i> Transferência entre Caixas / Movimentação Manual</h4>
+                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end;">
+                    <?php echo csrfField(); ?>
+                    <input type="hidden" name="action" value="add_cash_movement">
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Tipo</label>
+                        <select name="mov_type" class="fin-input" onchange="toggleBoxSelectors(this.value)">
+                            <option value="transferencia">Transferência entre Caixas</option>
+                            <option value="deposito_banco">Depósito no Banco (Raro)</option>
+                            <option value="entrada">Reforço / Entrada no Caixa</option>
+                            <option value="saida">Saída / Retirada Manual</option>
+                        </select>
+                    </div>
+                    <div id="originBoxWrap">
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Caixa Origem</label>
+                        <select name="origin_box" class="fin-input">
+                            <option value="caixa_fisico">Caixa Físico (Dinheiro)</option>
+                            <option value="conta_digital">Conta Digital (Mercado Pago/Banco)</option>
+                        </select>
+                    </div>
+                    <div id="destBoxWrap">
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Caixa Destino</label>
+                        <select name="destination_box" class="fin-input">
+                            <option value="conta_digital">Conta Digital (Mercado Pago/Banco)</option>
+                            <option value="caixa_fisico">Caixa Físico (Dinheiro)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor (R$)</label>
+                        <input type="text" name="mov_amount" required placeholder="0,00" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Data</label>
+                        <input type="date" name="mov_date" value="<?php echo date('Y-m-d'); ?>" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Motivo / Descrição</label>
+                        <input type="text" name="mov_description" required placeholder="Ex: Depósito / Troco" class="fin-input">
+                    </div>
+                    <div>
+                        <button type="submit" class="btn-bulk" style="width:100%; background:#0f766e; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                            <i class="fas fa-check"></i> Registrar
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="ux-card" style="padding:0; overflow:hidden;">
+                <div class="table-responsive">
+                    <table class="fin-table">
+                        <thead>
+                            <tr><th>Data</th><th>Tipo</th><th>Origem → Destino</th><th>Descrição</th><th>Valor</th><th>Registrado por</th></tr>
+                        </thead>
+                        <tbody>
+                            <?php if (!empty($cashMovements)): ?>
+                                <?php foreach ($cashMovements as $cm): ?>
+                                    <tr>
+                                        <td><?php echo date('d/m/Y H:i', strtotime($cm['movement_date'])); ?></td>
+                                        <td><span class="badge-course"><?php echo htmlspecialchars(strtoupper(str_replace('_', ' ', $cm['type']))); ?></span></td>
+                                        <td><?php echo htmlspecialchars($cm['origin_box']); ?><?php echo $cm['destination_box'] ? ' → ' . htmlspecialchars($cm['destination_box']) : ''; ?></td>
+                                        <td><?php echo htmlspecialchars($cm['description']); ?></td>
+                                        <td><strong>R$ <?php echo number_format((float)$cm['amount'], 2, ',', '.'); ?></strong></td>
+                                        <td><?php echo htmlspecialchars($cm['userFirst'] ?? 'Sistema'); ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php else: ?>
+                                <tr><td colspan="6" style="text-align:center; padding:30px; color:#999;">Nenhuma movimentação/transferência registrada neste período.</td></tr>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- ABA 4: REPASSES (COMISSÕES + PAGAMENTOS PIX/DINHEIRO) -->
+        <div id="repasses" class="tab-content <?php echo $activeTab === 'repasses' ? 'active' : ''; ?>">
+            <?php $renderRepassesContent(); ?>
+        </div>
     </div>
 </div>
 
+<!-- MODAL: CONFIRMAR BAIXA DE MENSALIDADE -->
 <div id="confirmModal" class="modal-overlay" style="display: none;">
-    <div class="modal-content-custom">
-        <div class="modal-icon-wrapper">
+    <div class="modal-content-custom" style="max-width:440px; text-align:left;">
+        <div class="modal-icon-wrapper" style="margin: 0 auto 12px auto;">
             <i class="fas fa-check-circle"></i>
         </div>
-        <h3>Confirmar Baixa</h3>
-        <p id="modalMsgText">Deseja realmente marcar este pagamento como <strong>PAGO</strong>?</p>
+        <h3 style="text-align:center;">Confirmar Baixa</h3>
+        <p id="modalMsgText" style="text-align:center; margin-bottom:16px;">Deseja realmente marcar este pagamento como <strong>PAGO</strong>?</p>
+        <div style="margin-bottom:12px;">
+            <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Forma de Pagamento</label>
+            <select id="modalPayMethod" class="fin-input">
+                <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                <option value="pix_manual">Pix Manual</option>
+                <option value="mercadopago">Mercado Pago</option>
+                <option value="cartao">Cartão</option>
+                <option value="isencao">Isenção / Bolsa 100%</option>
+            </select>
+        </div>
+        <div style="margin-bottom:18px;">
+            <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Observação (opcional)</label>
+            <input type="text" id="modalPayNotes" class="fin-input" placeholder="Ex: Recebido na secretaria">
+        </div>
         <div class="modal-actions-custom">
             <button type="button" class="btn-modal-cancel" onclick="closeModal()">Cancelar</button>
-            <button type="button" class="btn-modal-confirm" onclick="confirmPayment()">Confirmar</button>
+            <button type="button" class="btn-modal-confirm" onclick="confirmPayment()">Confirmar Baixa</button>
         </div>
+    </div>
+</div>
+
+<!-- MODAL: PAGAR DESPESA PENDENTE -->
+<div id="payExpenseModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content-custom" style="max-width:420px; text-align:left;">
+        <h3 style="margin-top:0;">Pagar Despesa</h3>
+        <p id="payExpenseTitle" style="margin-bottom:14px;"></p>
+        <form method="POST">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="pay_expense">
+            <input type="hidden" name="expense_id" id="payExpenseId">
+            <div style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Pago com</label>
+                <select name="exp_pay_method" class="fin-input">
+                    <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                    <option value="pix_manual">Pix</option>
+                    <option value="cartao">Cartão</option>
+                    <option value="boleto">Boleto</option>
+                    <option value="transferencia">Transferência</option>
+                </select>
+            </div>
+            <div class="modal-actions-custom">
+                <button type="button" class="btn-modal-cancel" onclick="document.getElementById('payExpenseModal').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn-modal-confirm">Confirmar Pagamento</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- MODAL: PAGAR REPASSE AO PROFESSOR -->
+<div id="payoutModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content-custom" style="max-width:450px; text-align:left;">
+        <h3 style="margin-top:0;">Registrar Repasse ao Professor</h3>
+        <p id="payoutTeacherLabel" style="margin-bottom:14px; font-weight:600; color:#0f172a;"></p>
+        <form method="POST">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="pay_teacher_payout">
+            <input type="hidden" name="payout_teacher_id" id="payoutTeacherId">
+            <input type="hidden" name="payout_gross_amount" id="payoutGrossAmount" value="0">
+            <div id="payoutTeacherSelectWrap" style="margin-bottom:12px; display:none;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Profissional</label>
+                <select id="payoutTeacherSelect" class="fin-input" onchange="onManualTeacherChange(this)">
+                    <option value="" data-pix-key="">Selecione...</option>
+                    <?php
+                    $allProfs = $pdo->query("SELECT id, firstName, lastName, role, COALESCE(pix_key, '') AS pix_key FROM users WHERE role IN ('teacher','admin','superadmin') ORDER BY firstName ASC")->fetchAll(PDO::FETCH_ASSOC);
+                    foreach ($allProfs as $ap):
+                    ?>
+                        <option value="<?php echo (int)$ap['id']; ?>" data-pix-key="<?php echo htmlspecialchars($ap['pix_key'], ENT_QUOTES); ?>"><?php echo htmlspecialchars(trim($ap['firstName'] . ' ' . $ap['lastName'])); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Mês de Competência</label>
+                <input type="month" name="payout_ref_month" id="payoutRefMonthInput" value="<?php echo htmlspecialchars($closingMonthParam); ?>" class="fin-input" required>
+            </div>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Valor a Repassar (R$)</label>
+                <input type="text" name="payout_amount" id="payoutAmountInput" required class="fin-input">
+            </div>
+            <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Meio do Repasse</label>
+                <select name="payout_method" id="payoutMethodSelect" class="fin-input" onchange="onPayoutMethodChange()">
+                    <option value="pix">Pix</option>
+                    <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                </select>
+            </div>
+            <div id="payoutPixKeyWrap" style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Chave Pix utilizada (opcional)</label>
+                <input type="text" name="payout_pix_key" id="payoutPixKeyInput" class="fin-input" placeholder="CPF, e-mail, telefone ou aleatória">
+            </div>
+            <div style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Observação (opcional)</label>
+                <input type="text" name="payout_notes" class="fin-input" placeholder="Ex: Repasse referente ao mês">
+            </div>
+            <div class="modal-actions-custom">
+                <button type="button" class="btn-modal-cancel" onclick="document.getElementById('payoutModal').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn-modal-confirm">Registrar Repasse</button>
+            </div>
+        </form>
     </div>
 </div>
 
 <style>
-/* Estilos Específicos do Modal */
+.fin-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.88rem; box-sizing: border-box; background: #fff; }
 .modal-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 9999; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
-.modal-content-custom { background: white; padding: 30px; border-radius: 12px; width: 90%; max-width: 400px; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.2); animation: fadeIn 0.3s ease; }
-.modal-icon-wrapper { width: 60px; height: 60px; background: #e8f5e9; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 15px auto; }
-.modal-icon-wrapper i { font-size: 30px; color: #27ae60; }
-.modal-content-custom h3 { margin: 0 0 10px 0; color: #333; }
-.modal-content-custom p { color: #666; margin-bottom: 25px; line-height: 1.5; }
-.modal-actions-custom { display: flex; justify-content: center; gap: 15px; }
-.btn-modal-cancel { background: #f1f2f6; color: #555; border: none; padding: 10px 20px; border-radius: 6px; cursor: pointer; font-weight: 600; transition: 0.2s; }
-.btn-modal-cancel:hover { background: #e1e2e6; }
-.btn-modal-confirm { background: #27ae60; color: white; border: none; padding: 10px 25px; border-radius: 6px; cursor: pointer; font-weight: 600; box-shadow: 0 4px 6px rgba(39, 174, 96, 0.2); transition: 0.2s; }
-.btn-modal-confirm:hover { background: #219150; transform: translateY(-1px); }
-@keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.modal-content-custom { background: white; padding: 26px; border-radius: 12px; width: 92%; max-width: 420px; box-shadow: 0 10px 25px rgba(0,0,0,0.2); animation: fadeIn 0.25s ease; }
+.modal-icon-wrapper { width: 56px; height: 56px; background: #e8f5e9; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+.modal-icon-wrapper i { font-size: 28px; color: #27ae60; }
+.modal-content-custom h3 { margin: 0 0 8px 0; color: #0f172a; }
+.modal-content-custom p { color: #475569; line-height: 1.5; }
+.modal-actions-custom { display: flex; justify-content: flex-end; gap: 10px; }
+.btn-modal-cancel { background: #f1f5f9; color: #334155; border: none; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+.btn-modal-confirm { background: #16a34a; color: white; border: none; padding: 10px 20px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 </style>
 
 <script>
     function openTab(evt, tabName) {
-        var i, tabcontent, tablinks;
-        tabcontent = document.getElementsByClassName("tab-content");
-        for (i = 0; i < tabcontent.length; i++) { tabcontent[i].style.display = "none"; tabcontent[i].classList.remove("active"); }
-        tablinks = document.getElementsByClassName("tab-btn");
-        for (i = 0; i < tablinks.length; i++) { tablinks[i].classList.remove("active"); }
+        var tabcontent = document.getElementsByClassName("tab-content");
+        for (var i = 0; i < tabcontent.length; i++) { tabcontent[i].style.display = "none"; tabcontent[i].classList.remove("active"); }
+        var tablinks = document.getElementsByClassName("tab-btn");
+        for (var i = 0; i < tablinks.length; i++) { tablinks[i].classList.remove("active"); }
         document.getElementById(tabName).style.display = "block";
         document.getElementById(tabName).classList.add("active");
-        evt.currentTarget.classList.add("active");
+        if (evt && evt.currentTarget) evt.currentTarget.classList.add("active");
+        var tabInp = document.getElementById('filterTabInput');
+        if (tabInp) tabInp.value = tabName;
     }
-    document.addEventListener("DOMContentLoaded", function() { document.getElementById('repasses').style.display = 'none'; });
-    
-    const selectAll = document.getElementById('selectAll');
-    const checkboxes = document.querySelectorAll('.pay-check');
-    const bulkBar = document.getElementById('bulkActions');
-    const countSpan = document.getElementById('selectedCount');
-    if(selectAll) selectAll.addEventListener('change', function() { checkboxes.forEach(cb => cb.checked = this.checked); updateBulkBar(); });
-    if(checkboxes) checkboxes.forEach(cb => cb.addEventListener('change', updateBulkBar));
-    
+
+    document.addEventListener("DOMContentLoaded", function() {
+        var active = "<?php echo htmlspecialchars($activeTab); ?>";
+        var tabs = ['recebiveis', 'despesas', 'caixa', 'repasses'];
+        tabs.forEach(function(t) {
+            var el = document.getElementById(t);
+            if (el) el.style.display = (t === active) ? 'block' : 'none';
+        });
+    });
+
+    function bindRecebiveisCheckboxes() {
+        const selectAll = document.getElementById('selectAll');
+        const checkboxes = document.querySelectorAll('.pay-check');
+        if (selectAll) {
+            selectAll.addEventListener('change', function() {
+                document.querySelectorAll('.pay-check').forEach(cb => cb.checked = this.checked);
+                updateBulkBar();
+            });
+        }
+        checkboxes.forEach(cb => cb.addEventListener('change', updateBulkBar));
+        updateBulkBar();
+    }
+
     function updateBulkBar() {
         const checked = document.querySelectorAll('.pay-check:checked');
-        if(countSpan) countSpan.innerText = checked.length;
-        if(bulkBar) checked.length > 0 ? bulkBar.classList.add('visible') : bulkBar.classList.remove('visible');
+        const bulkBar = document.getElementById('bulkActions');
+        const countSpan = document.getElementById('selectedCount');
+        if (countSpan) countSpan.innerText = checked.length;
+        if (bulkBar) checked.length > 0 ? bulkBar.classList.add('visible') : bulkBar.classList.remove('visible');
     }
 
-    // --- NOVA LÓGICA DO MODAL ---
-    let paymentIdToConfirm = null; // Armazena o ID (ou 'BULK' para massa)
+    document.addEventListener('DOMContentLoaded', bindRecebiveisCheckboxes);
 
-    // Ação do Botão Individual
+    function stepMonthFromMeta(metaId, delta) {
+        const meta = document.getElementById(metaId);
+        let curMonth = parseInt(meta ? meta.dataset.period : '', 10);
+        if (isNaN(curMonth) || curMonth < 1 || curMonth > 12) {
+            curMonth = parseInt(meta ? meta.dataset.endMonth : '<?php echo (int)$endMonth; ?>', 10);
+        }
+        let curYear = parseInt(meta ? meta.dataset.year : '<?php echo (int)$year; ?>', 10);
+        curMonth += delta;
+        if (curMonth < 1) { curMonth = 12; curYear -= 1; }
+        if (curMonth > 12) { curMonth = 1; curYear += 1; }
+        return { period: String(curMonth), year: String(curYear) };
+    }
+
+    function fetchRecebiveisFragment(periodVal, yearVal) {
+        const container = document.getElementById('recebiveis');
+        if (!container) return;
+        const form = document.querySelector('.filter-card form');
+        const params = new URLSearchParams();
+        params.set('ajax_recebiveis', '1');
+        params.set('scope', 'period');
+        params.set('period', periodVal);
+        params.set('year', yearVal);
+        if (form) {
+            ['status', 'method', 'scholarship', 'q', 'courseId', 'teacherId'].forEach(name => {
+                const el = form.querySelector(`[name="${name}"]`);
+                if (el && el.value !== undefined) params.set(name, el.value);
+            });
+        }
+        container.style.opacity = '0.6';
+        fetch(`financial.php?${params.toString()}`, { credentials: 'same-origin' })
+            .then(r => r.text())
+            .then(html => {
+                container.innerHTML = html;
+                container.style.opacity = '1';
+                bindRecebiveisCheckboxes();
+            })
+            .catch(() => { container.style.opacity = '1'; });
+    }
+
+    function loadRecebiveisMonth(delta) {
+        const next = stepMonthFromMeta('recebiveisMeta', delta);
+        fetchRecebiveisFragment(next.period, next.year);
+    }
+
+    function loadRecebiveisAll() {
+        const meta = document.getElementById('recebiveisMeta');
+        const curYear = meta ? meta.dataset.year : '<?php echo (int)$year; ?>';
+        fetchRecebiveisFragment('ALL', String(curYear));
+    }
+
+    let paymentIdToConfirm = null;
     function baixaIndividual(id) {
         paymentIdToConfirm = id;
         document.getElementById('modalMsgText').innerHTML = "Deseja realmente marcar este pagamento como <strong>PAGO</strong>?";
         document.getElementById('confirmModal').style.display = 'flex';
     }
-
-    // Ação do Botão em Massa
     function baixaEmMassa() {
         const checked = document.querySelectorAll('.pay-check:checked');
-        if (checked.length === 0) { 
-            alert("Selecione pelo menos um item."); 
-            return; 
-        }
+        if (checked.length === 0) { alert("Selecione pelo menos um item."); return; }
         paymentIdToConfirm = 'BULK';
         document.getElementById('modalMsgText').innerHTML = `Deseja marcar <strong>${checked.length} pagamentos</strong> selecionados como <strong>PAGOS</strong>?`;
         document.getElementById('confirmModal').style.display = 'flex';
     }
-
-    // Botão Cancelar do Modal
     function closeModal() {
         document.getElementById('confirmModal').style.display = 'none';
         paymentIdToConfirm = null;
     }
-
-    // Botão Confirmar do Modal
     function confirmPayment() {
+        const methodVal = document.getElementById('modalPayMethod').value;
+        const notesVal = document.getElementById('modalPayNotes').value;
         if (paymentIdToConfirm === 'BULK') {
-            // Envia o formulário principal
+            document.getElementById('bulkMethodInput').value = methodVal;
+            document.getElementById('bulkNotesInput').value = notesVal;
             document.getElementById('bulkForm').submit();
         } else if (paymentIdToConfirm) {
-            // Cria um form temporário para enviar o ID individual
             let form = document.createElement('form'); form.method = 'POST';
-            let inputAction = document.createElement('input'); inputAction.type = 'hidden'; inputAction.name = 'action'; inputAction.value = 'bulk_pay';
-            let inputId = document.createElement('input'); inputId.type = 'hidden'; inputId.name = 'payment_ids[]'; inputId.value = paymentIdToConfirm;
-            form.appendChild(inputAction); form.appendChild(inputId); document.body.appendChild(form); form.submit();
+            let csrf = document.querySelector('#bulkForm input[name="csrf_token"]');
+            if (csrf) {
+                let cIn = document.createElement('input'); cIn.type = 'hidden'; cIn.name = 'csrf_token'; cIn.value = csrf.value;
+                form.appendChild(cIn);
+            }
+            [['action','bulk_pay'], ['payment_ids[]', paymentIdToConfirm], ['payment_method', methodVal], ['payment_notes', notesVal]].forEach(([k,v]) => {
+                let inp = document.createElement('input'); inp.type = 'hidden'; inp.name = k; inp.value = v;
+                form.appendChild(inp);
+            });
+            document.body.appendChild(form); form.submit();
         }
     }
 
-    // Fecha o modal se clicar fora
+    function openPayExpenseModal(id, title) {
+        document.getElementById('payExpenseId').value = id;
+        document.getElementById('payExpenseTitle').textContent = title;
+        document.getElementById('payExpenseModal').style.display = 'flex';
+    }
+
+    let currentTeacherPixKey = '';
+
+    function applyTeacherPixKey() {
+        const methodSel = document.getElementById('payoutMethodSelect');
+        const pixWrap = document.getElementById('payoutPixKeyWrap');
+        const pixInput = document.getElementById('payoutPixKeyInput');
+        if (!methodSel || !pixWrap || !pixInput) return;
+        const isPix = (methodSel.value === 'pix');
+        pixWrap.style.display = isPix ? 'block' : 'none';
+        if (isPix) {
+            pixInput.value = currentTeacherPixKey || '';
+        }
+    }
+
+    function onPayoutMethodChange() {
+        applyTeacherPixKey();
+    }
+
+    function onManualTeacherChange(sel) {
+        document.getElementById('payoutTeacherId').value = sel.value;
+        const opt = sel.options[sel.selectedIndex];
+        currentTeacherPixKey = opt ? (opt.getAttribute('data-pix-key') || '') : '';
+        applyTeacherPixKey();
+    }
+
+    function syncPayoutCompetenceFromMeta() {
+        const meta = document.getElementById('repassesMeta');
+        const refIn = document.getElementById('payoutRefMonthInput');
+        if (meta && refIn && meta.dataset.closingMonth) {
+            refIn.value = meta.dataset.closingMonth;
+        }
+    }
+
+    function openPayoutModal(tid, name, gross, remaining, pixKey = '') {
+        syncPayoutCompetenceFromMeta();
+        document.getElementById('payoutTeacherSelectWrap').style.display = 'none';
+        document.getElementById('payoutTeacherSelect').required = false;
+        document.getElementById('payoutTeacherId').value = tid;
+        document.getElementById('payoutGrossAmount').value = gross;
+        document.getElementById('payoutTeacherLabel').textContent = name;
+        document.getElementById('payoutAmountInput').value = Number(remaining).toFixed(2).replace('.', ',');
+        currentTeacherPixKey = pixKey || '';
+        document.getElementById('payoutMethodSelect').value = 'pix';
+        applyTeacherPixKey();
+        document.getElementById('payoutModal').style.display = 'flex';
+    }
+
+    function openManualPayoutModal() {
+        syncPayoutCompetenceFromMeta();
+        document.getElementById('payoutTeacherSelectWrap').style.display = 'block';
+        document.getElementById('payoutTeacherSelect').required = true;
+        document.getElementById('payoutTeacherSelect').value = '';
+        document.getElementById('payoutTeacherId').value = '';
+        document.getElementById('payoutGrossAmount').value = '0';
+        document.getElementById('payoutTeacherLabel').textContent = 'Selecione o profissional e informe o valor do repasse';
+        document.getElementById('payoutAmountInput').value = '';
+        currentTeacherPixKey = '';
+        document.getElementById('payoutMethodSelect').value = 'pix';
+        applyTeacherPixKey();
+        document.getElementById('payoutModal').style.display = 'flex';
+    }
+
+    function fetchRepassesFragment(periodVal, yearVal) {
+        const container = document.getElementById('repasses');
+        if (!container) return;
+        const form = document.querySelector('.filter-card form');
+        const cid = form ? (form.querySelector('select[name="courseId"]')?.value || '0') : '0';
+        const tid = form ? (form.querySelector('select[name="teacherId"]')?.value || '0') : '0';
+        container.style.opacity = '0.6';
+        const url = `financial.php?ajax_repasses=1&scope=period&period=${encodeURIComponent(periodVal)}&year=${encodeURIComponent(yearVal)}&courseId=${encodeURIComponent(cid)}&teacherId=${encodeURIComponent(tid)}`;
+        fetch(url, { credentials: 'same-origin' })
+            .then(r => r.text())
+            .then(html => {
+                container.innerHTML = html;
+                container.style.opacity = '1';
+            })
+            .catch(() => {
+                container.style.opacity = '1';
+            });
+    }
+
+    function loadRepassesMonth(delta) {
+        const meta = document.getElementById('repassesMeta');
+        let curMonth = parseInt(meta ? meta.dataset.period : '', 10);
+        if (isNaN(curMonth) || curMonth < 1 || curMonth > 12) {
+            curMonth = parseInt(meta ? meta.dataset.endMonth : '<?php echo (int)$endMonth; ?>', 10);
+        }
+        let curYear = parseInt(meta ? meta.dataset.year : '<?php echo (int)$year; ?>', 10);
+        curMonth += delta;
+        if (curMonth < 1) { curMonth = 12; curYear -= 1; }
+        if (curMonth > 12) { curMonth = 1; curYear += 1; }
+        fetchRepassesFragment(String(curMonth), String(curYear));
+    }
+
+    function loadRepassesAll() {
+        const meta = document.getElementById('repassesMeta');
+        const curYear = meta ? meta.dataset.year : '<?php echo (int)$year; ?>';
+        fetchRepassesFragment('ALL', String(curYear));
+    }
+
+    function toggleBoxSelectors(type) {
+        const dest = document.getElementById('destBoxWrap');
+        if (dest) dest.style.display = (type === 'transferencia') ? 'block' : 'none';
+    }
+
     window.onclick = function(event) {
-        let modal = document.getElementById('confirmModal');
-        if (event.target == modal) {
-            closeModal();
-        }
+        ['confirmModal', 'payExpenseModal', 'payoutModal'].forEach(id => {
+            let m = document.getElementById(id);
+            if (event.target === m) m.style.display = 'none';
+        });
     }
 
-    // --- GRÁFICO 1: EVOLUÇÃO ---
     const ctxEvolucao = document.getElementById('chartEvolucao').getContext('2d');
     new Chart(ctxEvolucao, {
         type: 'bar',
@@ -566,7 +1460,6 @@ $dataCourses = array_values($chartCourses);
         options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, grid: { color: '#f0f0f0' } }, x: { grid: { display: false } } }, plugins: { legend: { position: 'bottom' } } }
     });
 
-    // --- GRÁFICO 2: CURSOS ---
     <?php if(!empty($dataCourses)): ?>
     const ctxCursos = document.getElementById('chartCursos').getContext('2d');
     new Chart(ctxCursos, {

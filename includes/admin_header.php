@@ -6,8 +6,10 @@ require_once '../includes/functions.php';
 // Garante que está logado
 checkLogin();
 
-// Permite 'admin' E 'superadmin' acessarem o painel
-checkRole(['admin', 'superadmin']);
+// Permite 'admin' E 'superadmin' (ou papéis customizados como 'contador' na página de fechamento)
+$allowedHeaderRoles = $allowedHeaderRoles ?? ['admin', 'superadmin'];
+checkRole($allowedHeaderRoles);
+$isAccountantUser = (strtolower(trim($_SESSION['user_role'] ?? '')) === 'contador');
 
 // Busca configurações básicas (Nome da Escola)
 try {
@@ -54,9 +56,9 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
 </head>
 <body>
     
-    <?php include 'admin_sidebar.php'; ?>
+    <?php if (!$isAccountantUser) { include 'admin_sidebar.php'; } ?>
 
-    <div class="main-content">
+    <div class="main-content" <?php echo $isAccountantUser ? 'style="margin-left:0; width:100%;"' : ''; ?>>
         
         <div class="top-bar" style="display:flex; justify-content:space-between; align-items:center;">
             <h2 style="margin:0; font-size:1.05rem; font-weight:600; color:#333; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0;">
@@ -64,9 +66,11 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
             </h2>
             
             <div class="user-info" style="display:flex; align-items:center; flex-shrink:0;">
+                <?php if (!$isAccountantUser): ?>
                 <a href="../switch_role.php?role=student" class="btn-switch-role" title="Acessar como Aluno">
                     <i class="fas fa-user-graduate"></i> <span class="switch-label">Acessar como Aluno</span>
                 </a>
+                <?php endif; ?>
                 
                 <a href="../admin/profile.php" class="user-profile-link" title="Meu Perfil">
                     <span class="header-user-name">

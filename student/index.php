@@ -55,8 +55,9 @@ $stmtCert->execute([':uid' => $studentId]);
 $certificates = $stmtCert->fetchAll();
 
 $openInvoices = [];
+require_once '../includes/financial_helpers.php';
 try {
-    $stmtFin = $pdo->prepare("SELECT p.*, c.name as course_name FROM payments p JOIN courses c ON p.courseId = c.id WHERE p.studentId = :uid AND p.status IN ('Pendente', 'Atrasado') ORDER BY p.dueDate ASC LIMIT 5");
+    $stmtFin = $pdo->prepare("SELECT p.*, c.name as course_name, c.monthlyFee AS standard_fee, e.customMonthlyFee, e.scholarshipPercentage FROM payments p JOIN courses c ON p.courseId = c.id LEFT JOIN enrollments e ON e.studentId = p.studentId AND e.courseId = p.courseId WHERE p.studentId = :uid AND p.status IN ('Pendente', 'Atrasado') ORDER BY p.dueDate ASC LIMIT 5");
     $stmtFin->execute([':uid' => $studentId]);
     $openInvoices = $stmtFin->fetchAll();
 } catch (Exception $e) {
@@ -448,7 +449,7 @@ foreach($activeCourses as $ac) {
                                         <?php echo date('d/m', strtotime($inv['dueDate'])); ?>
                                         <?php if($isLate): ?><i class="fas fa-exclamation-circle" style="color:#e74c3c;" title="Atrasado"></i><?php endif; ?>
                                     </td>
-                                    <td><strong style="<?php echo $isLate ? 'color:#e74c3c;' : 'color:#2c3e50;'; ?>">R$ <?php echo number_format($inv['amount'], 2, ',', '.'); ?></strong></td>
+                                    <td><?php echo sge_render_discounted_amount((float)$inv['amount'], (float)($inv['standard_fee'] ?? 0), isset($inv['customMonthlyFee']) ? (float)$inv['customMonthlyFee'] : null, (float)($inv['scholarshipPercentage'] ?? 0), $isLate ? 'color:#e74c3c;' : 'color:#2c3e50;'); ?></td>
                                     <td>
                                         <button class="btn-pix" onclick="abrirPix(<?php echo $inv['id']; ?>, '<?php echo number_format($inv['amount'], 2, ',', '.'); ?>')">
                                             Pix
