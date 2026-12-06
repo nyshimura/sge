@@ -5,6 +5,8 @@ session_start();
 // 1. Configuração de Caminhos e Banco
 // Como estamos em /profile/, subimos um nível para acessar config
 require_once '../config/database.php';
+require_once '../includes/financial_helpers.php';
+sge_ensure_financial_schema($pdo);
 
 // Redireciona se não logado
 if (!isset($_SESSION['user_id'])) {

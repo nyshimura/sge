@@ -227,3 +227,107 @@ if (!function_exists('sge_get_physical_cash_summary')) {
         ];
     }
 }
+
+if (!function_exists('sge_ensure_financial_schema')) {
+    /**
+     * Garante que as tabelas e colunas do módulo financeiro v2 existam
+     * mesmo se o auto_migrate antigo tiver rodado em memória durante um self-update.
+     */
+    function sge_ensure_financial_schema(PDO $pdo): void
+    {
+        static $checked = false;
+        if ($checked) return;
+        $checked = true;
+
+        try {
+            $hasClosing = $pdo->query("SHOW TABLES LIKE 'closing_access_logs'")->rowCount() > 0;
+            $hasSettledBy = $pdo->query("SHOW COLUMNS FROM `payments` LIKE 'settled_by'")->rowCount() > 0;
+            $hasPixKey = $pdo->query("SHOW COLUMNS FROM `users` LIKE 'pix_key'")->rowCount() > 0;
+            if ($hasClosing && $hasSettledBy && $hasPixKey) {
+                return;
+            }
+        } catch (Exception $e) {
+            return;
+        }
+
+        $ddls = [
+            "CREATE TABLE IF NOT EXISTS `financial_expenses` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `description` VARCHAR(255) NOT NULL,
+                `category` VARCHAR(100) NOT NULL DEFAULT 'Outros',
+                `amount` DECIMAL(10,2) NOT NULL,
+                `due_date` DATE NOT NULL,
+                `paid_at` DATETIME NULL,
+                `status` ENUM('Pendente','Pago','Cancelado') NOT NULL DEFAULT 'Pendente',
+                `payment_method` VARCHAR(50) NULL,
+                `receipt_path` VARCHAR(255) NULL,
+                `created_by` INT(11) NULL,
+                `paid_by` INT(11) NULL,
+                `notes` TEXT NULL,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_exp_status_due` (`status`, `due_date`),
+                KEY `idx_exp_paid_at` (`paid_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `teacher_payouts` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `teacher_id` INT(11) NOT NULL,
+                `reference_month` VARCHAR(7) NOT NULL,
+                `gross_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+                `paid_amount` DECIMAL(10,2) NOT NULL,
+                `payment_method` VARCHAR(50) NOT NULL DEFAULT 'pix',
+                `pix_key_used` VARCHAR(255) NULL,
+                `paid_at` DATETIME NOT NULL,
+                `paid_by` INT(11) NULL,
+                `receipt_code` VARCHAR(64) NULL,
+                `notes` TEXT NULL,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_payout_teacher_month` (`teacher_id`, `reference_month`),
+                KEY `idx_payout_paid_at` (`paid_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `cash_movements` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `type` ENUM('entrada','saida','transferencia','deposito_banco') NOT NULL,
+                `origin_box` VARCHAR(50) NOT NULL DEFAULT 'caixa_fisico',
+                `destination_box` VARCHAR(50) NULL,
+                `amount` DECIMAL(10,2) NOT NULL,
+                `description` VARCHAR(255) NOT NULL,
+                `movement_date` DATETIME NOT NULL,
+                `created_by` INT(11) NULL,
+                `notes` TEXT NULL,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_cash_date_type` (`movement_date`, `type`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `closing_access_logs` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `user_id` INT(11) NOT NULL,
+                `reference_month` VARCHAR(7) NOT NULL,
+                `action` VARCHAR(50) NOT NULL DEFAULT 'view_closing',
+                `ip_address` VARCHAR(45) NULL,
+                `accessed_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_closing_user_month` (`user_id`, `reference_month`),
+                KEY `idx_closing_accessed_at` (`accessed_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        ];
+        foreach ($ddls as $sql) {
+            try { $pdo->exec($sql); } catch (Exception $e) {}
+        }
+
+        $cols = [
+            ['payments', 'settled_by', "ALTER TABLE `payments` ADD COLUMN `settled_by` INT(11) NULL AFTER `method`"],
+            ['payments', 'settled_at', "ALTER TABLE `payments` ADD COLUMN `settled_at` DATETIME NULL AFTER `settled_by`"],
+            ['payments', 'notes', "ALTER TABLE `payments` ADD COLUMN `notes` TEXT NULL AFTER `settled_at`"],
+            ['users', 'pix_key', "ALTER TABLE `users` ADD COLUMN `pix_key` VARCHAR(255) NULL AFTER `role_title`"],
+        ];
+        foreach ($cols as [$tbl, $col, $sql]) {
+            try {
+                if ($pdo->query("SHOW COLUMNS FROM `$tbl` LIKE '$col'")->rowCount() === 0) {
+                    $pdo->exec($sql);
+                }
+            } catch (Exception $e) {}
+        }
+    }
+}

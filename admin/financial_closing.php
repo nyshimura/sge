@@ -3,6 +3,7 @@
 require_once '../config/database.php';
 require_once '../includes/functions.php';
 require_once '../includes/financial_helpers.php';
+sge_ensure_financial_schema($pdo);
 
 checkLogin();
 $allowedHeaderRoles = ['admin', 'superadmin', 'contador'];

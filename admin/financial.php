@@ -11,6 +11,7 @@ if ($isAjaxRepasses || $isAjaxRecebiveis) {
     include '../includes/admin_header.php';
 }
 require_once '../includes/financial_helpers.php';
+sge_ensure_financial_schema($pdo);
 
 checkRole(['admin', 'superadmin']);
 
