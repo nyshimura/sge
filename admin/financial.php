@@ -3,7 +3,8 @@
 $pageTitle = "Gestão Financeira";
 $isAjaxRepasses = (isset($_GET['ajax_repasses']) && $_GET['ajax_repasses'] === '1');
 $isAjaxRecebiveis = (isset($_GET['ajax_recebiveis']) && $_GET['ajax_recebiveis'] === '1');
-if ($isAjaxRepasses || $isAjaxRecebiveis) {
+$isAjaxPost = ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax']) && $_POST['ajax'] === '1');
+if ($isAjaxRepasses || $isAjaxRecebiveis || $isAjaxPost) {
     require_once '../config/database.php';
     require_once '../includes/functions.php';
     checkLogin();
@@ -197,6 +198,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $pdo->prepare("UPDATE recurring_expenses SET active = IF(active = 1, 0, 1) WHERE id = ?")->execute([$rId]);
             $msgType = "success";
             $msgContent = "Status da despesa fixa atualizado.";
+        }
+    } elseif ($postAction === 'edit_recurring_expense') {
+        $activeTab = 'despesas';
+        $rId = (int)($_POST['rec_id'] ?? 0);
+        $rDesc = trim($_POST['rec_description'] ?? '');
+        $rCat = trim($_POST['rec_category'] ?? 'Pró-labore');
+        $rAmt = (float)str_replace(',', '.', str_replace('.', '', $_POST['rec_amount'] ?? '0'));
+        if ($rAmt <= 0 && is_numeric($_POST['rec_amount'] ?? null)) $rAmt = (float)$_POST['rec_amount'];
+        $rDay = max(1, min(28, (int)($_POST['rec_due_day'] ?? 5)));
+        $rMethod = trim($_POST['rec_method'] ?? 'pix_manual');
+
+        if ($rId <= 0 || $rDesc === '' || $rAmt <= 0) {
+            $msgType = "danger";
+            $msgContent = "Informe descrição e valor válido para atualizar a despesa fixa.";
+        } else {
+            $pdo->prepare("UPDATE recurring_expenses SET description = ?, category = ?, amount = ?, due_day = ?, default_method = ? WHERE id = ?")
+                ->execute([$rDesc, $rCat, $rAmt, $rDay, $rMethod, $rId]);
+            // Atualiza apenas parcelas ainda pendentes de hoje em diante (nunca altera o passado nem pagas)
+            $pdo->prepare("UPDATE financial_expenses SET description = ?, category = ?, amount = ?, payment_method = ? WHERE recurring_id = ? AND status = 'Pendente' AND due_date >= CURDATE()")
+                ->execute([$rDesc, $rCat, $rAmt, $rMethod, $rId]);
+            $msgType = "success";
+            $msgContent = "Despesa fixa atualizada (válido para lançamentos de hoje em diante; histórico passado preservado).";
         }
     } elseif ($postAction === 'delete_recurring_expense') {
         $activeTab = 'despesas';
@@ -739,6 +762,500 @@ $netCashFlow = $totalPaid - $totalExpensesPaid - $totalPayoutsPaidPeriod;
 
 $labelsCourses = array_keys($chartCourses);
 $dataCourses = array_values($chartCourses);
+
+$renderDespesasContent = function () use ($pdo, $totalExpensesOpen, $totalExpensesPaid, $recurringExpenses, $expensesList) {
+    ?>
+    <div class="ux-card" style="padding: 18px; margin-bottom: 16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+            <div>
+                <h4 style="margin:0; color:#0f172a;"><i class="fas fa-plus-circle" style="color:#2563eb;"></i> Lançar Despesa / Compra de Insumos</h4>
+                <small style="color:#64748b;">Em aberto no período: <strong>R$ <?php echo number_format($totalExpensesOpen, 2, ',', '.'); ?></strong> · Pagas: <strong>R$ <?php echo number_format($totalExpensesPaid, 2, ',', '.'); ?></strong></small>
+            </div>
+        </div>
+        <form method="POST" data-ajax-fin="1" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end;">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="add_expense">
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Descrição</label>
+                <input type="text" name="exp_description" required placeholder="Ex: Papelaria / Energia" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                <select name="exp_category" class="fin-input">
+                    <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
+                        <option value="<?php echo htmlspecialchars($catKey); ?>"><?php echo htmlspecialchars($catLabel); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor (R$)</label>
+                <input type="text" name="exp_amount" required placeholder="0,00" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Vencimento</label>
+                <input type="date" name="exp_due_date" value="<?php echo date('Y-m-d'); ?>" required class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Situação</label>
+                <select name="exp_status" class="fin-input" onchange="document.getElementById('expMethodWrap').style.display = (this.value === 'Pago') ? 'block' : 'none';">
+                    <option value="Pago">Já Pago</option>
+                    <option value="Pendente">A Pagar</option>
+                </select>
+            </div>
+            <div id="expMethodWrap">
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Pago com</label>
+                <select name="exp_method" class="fin-input">
+                    <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                    <option value="pix_manual">Pix</option>
+                    <option value="cartao">Cartão</option>
+                    <option value="boleto">Boleto</option>
+                    <option value="transferencia">Transferência</option>
+                </select>
+            </div>
+            <div>
+                <button type="submit" class="btn-bulk" style="width:100%; background:#2563eb; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                    <i class="fas fa-save"></i> Salvar Despesa
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <div class="ux-card" style="padding: 18px; margin-bottom: 16px; border-left: 4px solid #7c3aed;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+            <div>
+                <h4 style="margin:0; color:#0f172a;"><i class="fas fa-calendar-check" style="color:#7c3aed;"></i> Despesas Fixas Mensais (Pró-labore, Aluguel, etc.)</h4>
+                <small style="color:#64748b;">Contas cadastradas aqui são geradas automaticamente todo mês como "A Pagar". Ao editar o valor, vale de hoje em diante sem alterar o passado.</small>
+            </div>
+        </div>
+        <form method="POST" data-ajax-fin="1" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:10px; align-items:end; margin-bottom:14px;">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="add_recurring_expense">
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Descrição Fixa</label>
+                <input type="text" name="rec_description" required placeholder="Ex: Pró-labore Direção" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                <select name="rec_category" class="fin-input">
+                    <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
+                        <option value="<?php echo htmlspecialchars($catKey); ?>" <?php echo $catKey === 'Pró-labore' ? 'selected' : ''; ?>><?php echo htmlspecialchars($catLabel); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Fixo (R$)</label>
+                <input type="text" name="rec_amount" required placeholder="0,00" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Dia Vencimento</label>
+                <input type="number" name="rec_due_day" min="1" max="28" value="5" required class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Meio Padrão</label>
+                <select name="rec_method" class="fin-input">
+                    <option value="pix_manual">Pix</option>
+                    <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                    <option value="transferencia">Transferência</option>
+                    <option value="boleto">Boleto</option>
+                </select>
+            </div>
+            <div>
+                <button type="submit" class="btn-bulk" style="width:100%; background:#7c3aed; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                    <i class="fas fa-plus"></i> Fixar Mensal
+                </button>
+            </div>
+        </form>
+
+        <?php if (!empty($recurringExpenses)): ?>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <?php foreach ($recurringExpenses as $rec): ?>
+                <div style="display:inline-flex; align-items:center; gap:8px; background:<?php echo $rec['active'] ? '#f5f3ff' : '#f1f5f9'; ?>; border:1px solid <?php echo $rec['active'] ? '#ddd6fe' : '#cbd5e1'; ?>; padding:6px 10px; border-radius:8px; font-size:0.82rem; opacity:<?php echo $rec['active'] ? '1' : '0.8'; ?>;">
+                    <strong><?php echo htmlspecialchars($rec['description']); ?></strong>
+                    <span class="badge-course" style="font-size:0.72rem;"><?php echo htmlspecialchars($rec['category']); ?></span>
+                    <span>R$ <?php echo number_format((float)$rec['amount'], 2, ',', '.'); ?> (dia <?php echo (int)$rec['due_day']; ?>)</span>
+                    <button type="button" onclick="openEditRecurringModal(<?php echo (int)$rec['id']; ?>, '<?php echo htmlspecialchars($rec['description'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars($rec['category'], ENT_QUOTES); ?>', '<?php echo number_format((float)$rec['amount'], 2, ',', ''); ?>', <?php echo (int)$rec['due_day']; ?>, '<?php echo htmlspecialchars($rec['default_method'], ENT_QUOTES); ?>')" style="border:none; background:transparent; cursor:pointer; color:#2563eb;" title="Editar valor/dados (vale de hoje em diante)">
+                        <i class="fas fa-edit"></i>
+                    </button>
+                    <form method="POST" data-ajax-fin="1" style="display:inline;">
+                        <?php echo csrfField(); ?>
+                        <input type="hidden" name="action" value="toggle_recurring_expense">
+                        <input type="hidden" name="rec_id" value="<?php echo (int)$rec['id']; ?>">
+                        <button type="submit" style="border:none; background:<?php echo $rec['active'] ? '#dcfce7' : '#e2e8f0'; ?>; color:<?php echo $rec['active'] ? '#15803d' : '#475569'; ?>; padding:2px 8px; border-radius:999px; cursor:pointer; font-weight:700; font-size:0.75rem;" title="<?php echo $rec['active'] ? 'Pausar geração automática' : 'Reativar'; ?>">
+                            <?php echo $rec['active'] ? 'Ativa' : 'Pausada'; ?>
+                        </button>
+                    </form>
+                    <form method="POST" data-ajax-fin="1" style="display:inline;" onsubmit="return confirm('Remover esta despesa fixa?');">
+                        <?php echo csrfField(); ?>
+                        <input type="hidden" name="action" value="delete_recurring_expense">
+                        <input type="hidden" name="rec_id" value="<?php echo (int)$rec['id']; ?>">
+                        <button type="submit" style="border:none; background:transparent; cursor:pointer; color:#dc2626;" title="Excluir regra fixa"><i class="fas fa-trash-alt"></i></button>
+                    </form>
+                </div>
+            <?php endforeach; ?>
+        </div>
+        <?php endif; ?>
+    </div>
+
+    <div class="ux-card" style="padding: 0; overflow: hidden;">
+        <div class="table-responsive">
+            <table class="fin-table">
+                <thead>
+                    <tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th>Valor</th><th>Meio</th><th>Status</th><th width="140">Ações</th></tr>
+                </thead>
+                <tbody>
+                    <?php if (!empty($expensesList)): ?>
+                        <?php foreach ($expensesList as $exp): ?>
+                            <tr>
+                                <td><?php echo date('d/m/Y', strtotime($exp['due_date'])); ?></td>
+                                <td><strong><?php echo htmlspecialchars($exp['description']); ?></strong></td>
+                                <td><span class="badge-course"><?php echo htmlspecialchars($exp['category']); ?></span></td>
+                                <td><strong>R$ <?php echo number_format((float)$exp['amount'], 2, ',', '.'); ?></strong></td>
+                                <td><?php echo $exp['status'] === 'Pago' ? sge_render_payment_tag($exp['payment_method'] ?? 'dinheiro', 'Pago') : '—'; ?></td>
+                                <td>
+                                    <?php $eCls = $exp['status'] === 'Pago' ? 'st-paid' : ($exp['status'] === 'Cancelado' ? 'st-pending' : 'st-late'); ?>
+                                    <span class="status-pill <?php echo $eCls; ?>"><?php echo htmlspecialchars($exp['status']); ?></span>
+                                </td>
+                                <td style="display:flex; gap:6px;">
+                                    <?php if ($exp['status'] === 'Pendente'): ?>
+                                        <button type="button" class="btn-icon" title="Pagar Despesa" onclick="openPayExpenseModal(<?php echo (int)$exp['id']; ?>, '<?php echo htmlspecialchars($exp['description'], ENT_QUOTES); ?>')"><i class="fas fa-check"></i></button>
+                                        <form method="POST" data-ajax-fin="1" style="display:inline;" onsubmit="return confirm('Cancelar esta despesa?');">
+                                            <?php echo csrfField(); ?>
+                                            <input type="hidden" name="action" value="cancel_expense">
+                                            <input type="hidden" name="expense_id" value="<?php echo (int)$exp['id']; ?>">
+                                            <button type="submit" class="btn-icon" style="color:#dc2626;" title="Cancelar"><i class="fas fa-times"></i></button>
+                                        </form>
+                                    <?php else: ?>
+                                        <small class="text-muted"><?php echo !empty($exp['paid_at']) ? date('d/m/Y', strtotime($exp['paid_at'])) : '—'; ?></small>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <tr><td colspan="7" style="text-align:center; padding:30px; color:#999;">Nenhuma despesa lançada neste período.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php
+};
+
+$renderCaixaContent = function () use ($pdo, $cashSummary, $paidByMethod, $cashMovements) {
+    ?>
+    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:16px; margin-bottom:16px;">
+        <div class="ux-card" style="padding:18px; border-left:4px solid #16a34a;">
+            <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-money-bill-wave" style="color:#16a34a;"></i> Caixa Físico (Dinheiro Vivo)</h4>
+            <div style="font-size:0.88rem; color:#334155; display:flex; flex-direction:column; gap:6px;">
+                <div style="display:flex; justify-content:space-between;"><span>+ Mensalidades em dinheiro (período):</span><strong style="color:#15803d;">R$ <?php echo number_format($cashSummary['period']['in_tuition'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>+ Reforços / Transf. recebidas:</span><strong>R$ <?php echo number_format($cashSummary['period']['in_movements'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>− Repasses em dinheiro (professores):</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_payouts'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>− Despesas em dinheiro (insumos/etc):</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_expenses'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>− Transferências / Depósitos:</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_movements'], 2, ',', '.'); ?></strong></div>
+                <hr style="border:none; border-top:1px solid #e2e8f0; margin:4px 0;">
+                <div style="display:flex; justify-content:space-between; font-size:1rem;"><span><strong>Saldo Atual em Espécie:</strong></span><strong style="color:#0f766e;">R$ <?php echo number_format($cashSummary['current_balance'], 2, ',', '.'); ?></strong></div>
+            </div>
+        </div>
+
+        <div class="ux-card" style="padding:18px; border-left:4px solid #2563eb;">
+            <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-tags" style="color:#2563eb;"></i> Entradas por Meio de Pagamento</h4>
+            <div style="display:flex; flex-direction:column; gap:8px; font-size:0.88rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('dinheiro', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['dinheiro'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('pix_manual', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['pix_manual'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('mercadopago', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['mercadopago'], 2, ',', '.'); ?></strong></div>
+                <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('cartao', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['cartao'], 2, ',', '.'); ?></strong></div>
+                <?php if ($paidByMethod['inter'] > 0): ?>
+                    <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('inter', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['inter'], 2, ',', '.'); ?></strong></div>
+                <?php endif; ?>
+            </div>
+        </div>
+    </div>
+
+    <div class="ux-card" style="padding:18px; margin-bottom:16px;">
+        <h4 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-exchange-alt" style="color:#0f766e;"></i> Transferência entre Caixas / Movimentação Manual</h4>
+        <form method="POST" data-ajax-fin="1" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end;">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="add_cash_movement">
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Tipo</label>
+                <select name="mov_type" class="fin-input" onchange="toggleBoxSelectors(this.value)">
+                    <option value="transferencia">Transferência entre Caixas</option>
+                    <option value="deposito_banco">Depósito no Banco (Raro)</option>
+                    <option value="entrada">Entrada Extra (Bilheteria / Assessoria)</option>
+                    <option value="saida">Saída / Retirada Manual</option>
+                </select>
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                <select name="mov_category" class="fin-input">
+                    <?php foreach (sge_get_cash_inflow_categories($pdo) as $inKey => $inLabel): ?>
+                        <option value="<?php echo htmlspecialchars($inKey); ?>"><?php echo htmlspecialchars($inLabel); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div id="originBoxWrap">
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Caixa Origem</label>
+                <select name="origin_box" class="fin-input">
+                    <option value="caixa_fisico">Caixa Físico (Dinheiro)</option>
+                    <option value="conta_digital">Conta Digital (Mercado Pago/Banco)</option>
+                </select>
+            </div>
+            <div id="destBoxWrap">
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Caixa Destino</label>
+                <select name="destination_box" class="fin-input">
+                    <option value="conta_digital">Conta Digital (Mercado Pago/Banco)</option>
+                    <option value="caixa_fisico">Caixa Físico (Dinheiro)</option>
+                </select>
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor (R$)</label>
+                <input type="text" name="mov_amount" required placeholder="0,00" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Data</label>
+                <input type="date" name="mov_date" value="<?php echo date('Y-m-d'); ?>" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Motivo / Descrição</label>
+                <input type="text" name="mov_description" required placeholder="Ex: Depósito / Troco" class="fin-input">
+            </div>
+            <div>
+                <button type="submit" class="btn-bulk" style="width:100%; background:#0f766e; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                    <i class="fas fa-check"></i> Registrar
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <div class="ux-card" style="padding:0; overflow:hidden;">
+        <div class="table-responsive">
+            <table class="fin-table">
+                <thead>
+                    <tr><th>Data</th><th>Tipo / Categoria</th><th>Origem → Destino</th><th>Descrição</th><th>Valor</th><th>Registrado por</th></tr>
+                </thead>
+                <tbody>
+                    <?php if (!empty($cashMovements)): ?>
+                        <?php foreach ($cashMovements as $cm): ?>
+                            <tr>
+                                <td><?php echo date('d/m/Y H:i', strtotime($cm['movement_date'])); ?></td>
+                                <td>
+                                    <span class="badge-course"><?php echo htmlspecialchars(strtoupper(str_replace('_', ' ', $cm['type']))); ?></span>
+                                    <?php if (!empty($cm['category'])): ?>
+                                        <div style="font-size:0.75rem; color:#475569; margin-top:2px;"><?php echo htmlspecialchars($cm['category']); ?></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td><?php echo htmlspecialchars($cm['origin_box']); ?><?php echo $cm['destination_box'] ? ' → ' . htmlspecialchars($cm['destination_box']) : ''; ?></td>
+                                <td><?php echo htmlspecialchars($cm['description']); ?></td>
+                                <td><strong>R$ <?php echo number_format((float)$cm['amount'], 2, ',', '.'); ?></strong></td>
+                                <td><?php echo htmlspecialchars($cm['userFirst'] ?? 'Sistema'); ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <tr><td colspan="6" style="text-align:center; padding:30px; color:#999;">Nenhuma movimentação/transferência registrada neste período.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php
+};
+
+$renderPatrimonioContent = function () use ($patrimonyAssets, $patTotalAcq, $patTotalAccDep, $patTotalBook, $patMonthlyDep) {
+    ?>
+    <div class="kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom:16px;">
+        <div class="kpi-card-fin blue">
+            <label>Valor de Aquisição (Ativos)</label>
+            <h3>R$ <?php echo number_format($patTotalAcq, 2, ',', '.'); ?></h3>
+            <small><?php echo count($patrimonyAssets); ?> bem(ns) cadastrado(s)</small>
+        </div>
+        <div class="kpi-card-fin orange">
+            <label>Depreciação Acumulada</label>
+            <h3 style="color:#b45309;">R$ <?php echo number_format($patTotalAccDep, 2, ',', '.'); ?></h3>
+            <small>Desgaste contábil acumulado</small>
+        </div>
+        <div class="kpi-card-fin green">
+            <label>Valor Contábil Atual</label>
+            <h3 style="color:#15803d;">R$ <?php echo number_format($patTotalBook, 2, ',', '.'); ?></h3>
+            <small>Patrimônio líquido dos bens</small>
+        </div>
+        <div class="kpi-card-fin red">
+            <label>Depreciação Mensal</label>
+            <h3>R$ <?php echo number_format($patMonthlyDep, 2, ',', '.'); ?></h3>
+            <small>Método linear (padrão CPC 27 / RFB)</small>
+        </div>
+    </div>
+
+    <div class="ux-card" style="padding:18px; margin-bottom:16px; border-left:4px solid #2563eb;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <div>
+                <h4 style="margin:0; color:#0f172a;"><i class="fas fa-plus-circle" style="color:#2563eb;"></i> Cadastrar Bem / Equipamento no Patrimônio</h4>
+                <small style="color:#64748b;">A depreciação é calculada automaticamente: <code>(Valor Compra − Valor Residual) ÷ Vida Útil (meses)</code>.</small>
+            </div>
+        </div>
+        <form method="POST" data-ajax-fin="1" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap:10px; align-items:end;">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="add_patrimony_asset">
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Tombo / Código</label>
+                <input type="text" name="pat_code" placeholder="Ex: CCRN-001" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Equipamento / Bem *</label>
+                <input type="text" name="pat_name" required placeholder="Ex: Caixa JBL / Violão" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                <select name="pat_category" class="fin-input" onchange="suggestAssetUsefulLife(this.value)">
+                    <option value="Instrumentos Musicais">Instrumentos Musicais (10 anos)</option>
+                    <option value="Áudio & Som">Áudio & Caixas de Som (10 anos)</option>
+                    <option value="Microfones & Cabos">Microfones & Acessórios (5 anos)</option>
+                    <option value="Informática / Eletrônicos">Informática / Eletrônicos (5 anos)</option>
+                    <option value="Móveis & Estrutura">Móveis & Estrutura (10 anos)</option>
+                    <option value="Figurino & Cenário">Figurino & Cenário (5 anos)</option>
+                </select>
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Data Aquisição *</label>
+                <input type="date" name="pat_acq_date" value="<?php echo date('Y-m-d'); ?>" required class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Compra (R$) *</label>
+                <input type="text" name="pat_acq_value" required placeholder="0,00" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Residual (R$)</label>
+                <input type="text" name="pat_res_value" value="0,00" class="fin-input" title="Valor estimado ao final da vida útil">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Vida Útil (meses)</label>
+                <input type="number" name="pat_life_months" id="patLifeMonthsInput" min="1" max="600" value="120" required class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Localização / Sala</label>
+                <input type="text" name="pat_location" placeholder="Ex: Sala 1 / Auditório" class="fin-input">
+            </div>
+            <div>
+                <label style="font-size:0.78rem; font-weight:600; color:#475569;">Nº Série (opcional)</label>
+                <input type="text" name="pat_serial" placeholder="S/N" class="fin-input">
+            </div>
+            <div>
+                <button type="submit" class="btn-bulk" style="width:100%; background:#2563eb; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                    <i class="fas fa-save"></i> Cadastrar Bem
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <div class="ux-card" style="padding:0; overflow:hidden;">
+        <div class="table-responsive">
+            <table class="fin-table">
+                <thead>
+                    <tr>
+                        <th>Tombo / Bem</th>
+                        <th>Categoria / Local</th>
+                        <th>Aquisição</th>
+                        <th>Depreciação / Mês</th>
+                        <th>Acumulada (% Vida)</th>
+                        <th>Valor Atual</th>
+                        <th style="min-width:165px;">Estado</th>
+                        <th width="70">Ações</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (!empty($patrimonyAssets)): ?>
+                        <?php foreach ($patrimonyAssets as $pa):
+                            $d = $pa['dep'];
+                            $st = $pa['condition_status'];
+                            $rowBg = $st === 'Em manutenção' ? '#fffbeb' : ($st === 'Baixado' ? '#fef2f2' : 'transparent');
+                            $badgeStyle = $st === 'Em uso'
+                                ? 'background:#dcfce7; color:#15803d; border:1px solid #bbf7d0;'
+                                : ($st === 'Em manutenção'
+                                    ? 'background:#fef3c7; color:#b45309; border:1px solid #fde68a;'
+                                    : 'background:#fee2e2; color:#b91c1c; border:1px solid #fecaca;');
+                            $badgeIcon = $st === 'Em uso' ? 'fa-check-circle' : ($st === 'Em manutenção' ? 'fa-tools' : 'fa-ban');
+                        ?>
+                            <tr style="background:<?php echo $rowBg; ?>; <?php echo $st === 'Baixado' ? 'opacity:0.78;' : ''; ?>">
+                                <td>
+                                    <?php if (!empty($pa['patrimony_code'])): ?>
+                                        <span class="badge-course" style="font-family:monospace;"><?php echo htmlspecialchars($pa['patrimony_code']); ?></span>
+                                    <?php endif; ?>
+                                    <strong><?php echo htmlspecialchars($pa['name']); ?></strong>
+                                    <?php if (!empty($pa['serial_number'])): ?>
+                                        <div style="font-size:0.74rem; color:#64748b;">S/N: <?php echo htmlspecialchars($pa['serial_number']); ?></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <span class="badge-course"><?php echo htmlspecialchars($pa['category']); ?></span>
+                                    <?php if (!empty($pa['location'])): ?>
+                                        <div style="font-size:0.75rem; color:#64748b; margin-top:2px;"><i class="fas fa-map-marker-alt"></i> <?php echo htmlspecialchars($pa['location']); ?></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td>
+                                    <strong>R$ <?php echo number_format((float)$pa['acquisition_value'], 2, ',', '.'); ?></strong>
+                                    <div style="font-size:0.75rem; color:#64748b;"><?php echo date('d/m/Y', strtotime($pa['acquisition_date'])); ?> · <?php echo (int)$pa['useful_life_months']; ?>m</div>
+                                </td>
+                                <td style="color:#b45309; font-weight:600;">R$ <?php echo number_format($d['monthly_depreciation'], 2, ',', '.'); ?></td>
+                                <td>
+                                    <div>R$ <?php echo number_format($d['accumulated_depreciation'], 2, ',', '.'); ?> <small>(<?php echo number_format($d['depreciated_pct'], 0); ?>%)</small></div>
+                                    <div style="height:5px; width:100px; background:#e2e8f0; border-radius:999px; overflow:hidden; margin-top:4px;">
+                                        <div style="height:100%; width:<?php echo min(100, round($d['depreciated_pct'])); ?>%; background:#f59e0b;"></div>
+                                    </div>
+                                </td>
+                                <td style="color:#15803d; font-weight:700;">R$ <?php echo number_format($d['current_book_value'], 2, ',', '.'); ?></td>
+                                <td style="min-width:165px;">
+                                    <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
+                                        <span style="display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:0.74rem; font-weight:700; <?php echo $badgeStyle; ?>">
+                                            <i class="fas <?php echo $badgeIcon; ?>"></i> <?php echo htmlspecialchars($st); ?>
+                                        </span>
+                                        <form method="POST" data-ajax-fin="1" style="width:100%;">
+                                            <?php echo csrfField(); ?>
+                                            <input type="hidden" name="action" value="update_patrimony_status">
+                                            <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
+                                            <select name="pat_new_status" onchange="submitFinAjaxForm(this.form)" class="fin-input" style="padding:5px 8px; font-size:0.8rem; min-width:145px;">
+                                                <option value="Em uso" <?php echo $st === 'Em uso' ? 'selected' : ''; ?>>Alterar: Em uso</option>
+                                                <option value="Em manutenção" <?php echo $st === 'Em manutenção' ? 'selected' : ''; ?>>Alterar: Em manutenção</option>
+                                                <option value="Baixado" <?php echo $st === 'Baixado' ? 'selected' : ''; ?>>Alterar: Baixado</option>
+                                            </select>
+                                        </form>
+                                    </div>
+                                </td>
+                                <td>
+                                    <form method="POST" data-ajax-fin="1" style="display:inline;" onsubmit="return confirm('Excluir este bem do patrimônio?');">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="action" value="delete_patrimony_asset">
+                                        <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
+                                        <button type="submit" class="btn-icon" style="color:#dc2626;" title="Excluir"><i class="fas fa-trash-alt"></i></button>
+                                    </form>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <tr><td colspan="8" style="text-align:center; padding:30px; color:#999;">Nenhum equipamento ou bem cadastrado no patrimônio ainda.</td></tr>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php
+};
+
+if ($isAjaxPost) {
+    ob_start();
+    if ($activeTab === 'recebiveis') $renderRecebiveisContent();
+    elseif ($activeTab === 'despesas') $renderDespesasContent();
+    elseif ($activeTab === 'caixa') $renderCaixaContent();
+    elseif ($activeTab === 'repasses') $renderRepassesContent();
+    elseif ($activeTab === 'patrimonio') $renderPatrimonioContent();
+    $tabHtml = ob_get_clean();
+    header('Content-Type: application/json; charset=UTF-8');
+    echo json_encode([
+        'ok'      => ($msgType ?? 'success') !== 'danger',
+        'msgType' => $msgType ?? 'success',
+        'message' => $msgContent ?? 'Operação concluída.',
+        'tab'     => $activeTab,
+        'html'    => $tabHtml,
+    ]);
+    exit;
+}
 ?>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -959,293 +1476,12 @@ $dataCourses = array_values($chartCourses);
 
         <!-- ABA 2: DESPESAS / CONTAS A PAGAR -->
         <div id="despesas" class="tab-content <?php echo $activeTab === 'despesas' ? 'active' : ''; ?>">
-            <div class="ux-card" style="padding: 18px; margin-bottom: 16px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
-                    <div>
-                        <h4 style="margin:0; color:#0f172a;"><i class="fas fa-plus-circle" style="color:#2563eb;"></i> Lançar Despesa / Compra de Insumos</h4>
-                        <small style="color:#64748b;">Em aberto no período: <strong>R$ <?php echo number_format($totalExpensesOpen, 2, ',', '.'); ?></strong> · Pagas: <strong>R$ <?php echo number_format($totalExpensesPaid, 2, ',', '.'); ?></strong></small>
-                    </div>
-                </div>
-                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end;">
-                    <?php echo csrfField(); ?>
-                    <input type="hidden" name="action" value="add_expense">
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Descrição</label>
-                        <input type="text" name="exp_description" required placeholder="Ex: Papelaria / Energia" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
-                        <select name="exp_category" class="fin-input">
-                            <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
-                                <option value="<?php echo htmlspecialchars($catKey); ?>"><?php echo htmlspecialchars($catLabel); ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor (R$)</label>
-                        <input type="text" name="exp_amount" required placeholder="0,00" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Vencimento</label>
-                        <input type="date" name="exp_due_date" value="<?php echo date('Y-m-d'); ?>" required class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Situação</label>
-                        <select name="exp_status" class="fin-input" onchange="document.getElementById('expMethodWrap').style.display = (this.value === 'Pago') ? 'block' : 'none';">
-                            <option value="Pago">Já Pago</option>
-                            <option value="Pendente">A Pagar</option>
-                        </select>
-                    </div>
-                    <div id="expMethodWrap">
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Pago com</label>
-                        <select name="exp_method" class="fin-input">
-                            <option value="dinheiro">Dinheiro (Caixa Físico)</option>
-                            <option value="pix_manual">Pix</option>
-                            <option value="cartao">Cartão</option>
-                            <option value="boleto">Boleto</option>
-                            <option value="transferencia">Transferência</option>
-                        </select>
-                    </div>
-                    <div>
-                        <button type="submit" class="btn-bulk" style="width:100%; background:#2563eb; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
-                            <i class="fas fa-save"></i> Salvar Despesa
-                        </button>
-                    </div>
-                </form>
-            </div>
-
-            <div class="ux-card" style="padding: 18px; margin-bottom: 16px; border-left: 4px solid #7c3aed;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
-                    <div>
-                        <h4 style="margin:0; color:#0f172a;"><i class="fas fa-calendar-check" style="color:#7c3aed;"></i> Despesas Fixas Mensais (Pró-labore, Aluguel, etc.)</h4>
-                        <small style="color:#64748b;">Contas cadastradas aqui são geradas automaticamente todo mês como "A Pagar", sem precisar recadastrar.</small>
-                    </div>
-                </div>
-                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:10px; align-items:end; margin-bottom:14px;">
-                    <?php echo csrfField(); ?>
-                    <input type="hidden" name="action" value="add_recurring_expense">
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Descrição Fixa</label>
-                        <input type="text" name="rec_description" required placeholder="Ex: Pró-labore Direção" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
-                        <select name="rec_category" class="fin-input">
-                            <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
-                                <option value="<?php echo htmlspecialchars($catKey); ?>" <?php echo $catKey === 'Pró-labore' ? 'selected' : ''; ?>><?php echo htmlspecialchars($catLabel); ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Fixo (R$)</label>
-                        <input type="text" name="rec_amount" required placeholder="0,00" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Dia Vencimento</label>
-                        <input type="number" name="rec_due_day" min="1" max="28" value="5" required class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Meio Padrão</label>
-                        <select name="rec_method" class="fin-input">
-                            <option value="pix_manual">Pix</option>
-                            <option value="dinheiro">Dinheiro (Caixa Físico)</option>
-                            <option value="transferencia">Transferência</option>
-                            <option value="boleto">Boleto</option>
-                        </select>
-                    </div>
-                    <div>
-                        <button type="submit" class="btn-bulk" style="width:100%; background:#7c3aed; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
-                            <i class="fas fa-plus"></i> Fixar Mensal
-                        </button>
-                    </div>
-                </form>
-
-                <?php if (!empty($recurringExpenses)): ?>
-                <div style="display:flex; flex-wrap:wrap; gap:8px;">
-                    <?php foreach ($recurringExpenses as $rec): ?>
-                        <div style="display:inline-flex; align-items:center; gap:8px; background:<?php echo $rec['active'] ? '#f5f3ff' : '#f1f5f9'; ?>; border:1px solid <?php echo $rec['active'] ? '#ddd6fe' : '#e2e8f0'; ?>; padding:6px 10px; border-radius:8px; font-size:0.82rem;">
-                            <strong><?php echo htmlspecialchars($rec['description']); ?></strong>
-                            <span class="badge-course" style="font-size:0.72rem;"><?php echo htmlspecialchars($rec['category']); ?></span>
-                            <span>R$ <?php echo number_format((float)$rec['amount'], 2, ',', '.'); ?> (dia <?php echo (int)$rec['due_day']; ?>)</span>
-                            <form method="POST" style="display:inline;">
-                                <?php echo csrfField(); ?>
-                                <input type="hidden" name="action" value="toggle_recurring_expense">
-                                <input type="hidden" name="rec_id" value="<?php echo (int)$rec['id']; ?>">
-                                <button type="submit" style="border:none; background:transparent; cursor:pointer; color:<?php echo $rec['active'] ? '#16a34a' : '#64748b'; ?>; font-weight:700;" title="<?php echo $rec['active'] ? 'Pausar geração automática' : 'Reativar'; ?>">
-                                    <?php echo $rec['active'] ? 'Ativa' : 'Pausada'; ?>
-                                </button>
-                            </form>
-                            <form method="POST" style="display:inline;" onsubmit="return confirm('Remover esta despesa fixa?');">
-                                <?php echo csrfField(); ?>
-                                <input type="hidden" name="action" value="delete_recurring_expense">
-                                <input type="hidden" name="rec_id" value="<?php echo (int)$rec['id']; ?>">
-                                <button type="submit" style="border:none; background:transparent; cursor:pointer; color:#dc2626;" title="Excluir regra fixa"><i class="fas fa-trash-alt"></i></button>
-                            </form>
-                        </div>
-                    <?php endforeach; ?>
-                </div>
-                <?php endif; ?>
-            </div>
-
-            <div class="ux-card" style="padding: 0; overflow: hidden;">
-                <div class="table-responsive">
-                    <table class="fin-table">
-                        <thead>
-                            <tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th>Valor</th><th>Meio</th><th>Status</th><th width="140">Ações</th></tr>
-                        </thead>
-                        <tbody>
-                            <?php if (!empty($expensesList)): ?>
-                                <?php foreach ($expensesList as $exp): ?>
-                                    <tr>
-                                        <td><?php echo date('d/m/Y', strtotime($exp['due_date'])); ?></td>
-                                        <td><strong><?php echo htmlspecialchars($exp['description']); ?></strong></td>
-                                        <td><span class="badge-course"><?php echo htmlspecialchars($exp['category']); ?></span></td>
-                                        <td><strong>R$ <?php echo number_format((float)$exp['amount'], 2, ',', '.'); ?></strong></td>
-                                        <td><?php echo $exp['status'] === 'Pago' ? sge_render_payment_tag($exp['payment_method'] ?? 'dinheiro', 'Pago') : '—'; ?></td>
-                                        <td>
-                                            <?php $eCls = $exp['status'] === 'Pago' ? 'st-paid' : ($exp['status'] === 'Cancelado' ? 'st-pending' : 'st-late'); ?>
-                                            <span class="status-pill <?php echo $eCls; ?>"><?php echo htmlspecialchars($exp['status']); ?></span>
-                                        </td>
-                                        <td style="display:flex; gap:6px;">
-                                            <?php if ($exp['status'] === 'Pendente'): ?>
-                                                <button type="button" class="btn-icon" title="Pagar Despesa" onclick="openPayExpenseModal(<?php echo (int)$exp['id']; ?>, '<?php echo htmlspecialchars($exp['description'], ENT_QUOTES); ?>')"><i class="fas fa-check"></i></button>
-                                                <form method="POST" style="display:inline;" onsubmit="return confirm('Cancelar esta despesa?');">
-                                                    <?php echo csrfField(); ?>
-                                                    <input type="hidden" name="action" value="cancel_expense">
-                                                    <input type="hidden" name="expense_id" value="<?php echo (int)$exp['id']; ?>">
-                                                    <button type="submit" class="btn-icon" style="color:#dc2626;" title="Cancelar"><i class="fas fa-times"></i></button>
-                                                </form>
-                                            <?php else: ?>
-                                                <small class="text-muted"><?php echo !empty($exp['paid_at']) ? date('d/m/Y', strtotime($exp['paid_at'])) : '—'; ?></small>
-                                            <?php endif; ?>
-                                        </td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php else: ?>
-                                <tr><td colspan="7" style="text-align:center; padding:30px; color:#999;">Nenhuma despesa lançada neste período.</td></tr>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+            <?php $renderDespesasContent(); ?>
         </div>
 
         <!-- ABA 3: FLUXO DE CAIXA & DINHEIRO VIVO -->
         <div id="caixa" class="tab-content <?php echo $activeTab === 'caixa' ? 'active' : ''; ?>">
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:16px; margin-bottom:16px;">
-                <div class="ux-card" style="padding:18px; border-left:4px solid #16a34a;">
-                    <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-money-bill-wave" style="color:#16a34a;"></i> Caixa Físico (Dinheiro Vivo)</h4>
-                    <div style="font-size:0.88rem; color:#334155; display:flex; flex-direction:column; gap:6px;">
-                        <div style="display:flex; justify-content:space-between;"><span>+ Mensalidades em dinheiro (período):</span><strong style="color:#15803d;">R$ <?php echo number_format($cashSummary['period']['in_tuition'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between;"><span>+ Reforços / Transf. recebidas:</span><strong>R$ <?php echo number_format($cashSummary['period']['in_movements'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between;"><span>− Repasses em dinheiro (professores):</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_payouts'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between;"><span>− Despesas em dinheiro (insumos/etc):</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_expenses'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between;"><span>− Transferências / Depósitos:</span><strong style="color:#dc2626;">R$ <?php echo number_format($cashSummary['period']['out_movements'], 2, ',', '.'); ?></strong></div>
-                        <hr style="border:none; border-top:1px solid #e2e8f0; margin:4px 0;">
-                        <div style="display:flex; justify-content:space-between; font-size:1rem;"><span><strong>Saldo Atual em Espécie:</strong></span><strong style="color:#0f766e;">R$ <?php echo number_format($cashSummary['current_balance'], 2, ',', '.'); ?></strong></div>
-                    </div>
-                </div>
-
-                <div class="ux-card" style="padding:18px; border-left:4px solid #2563eb;">
-                    <h4 style="margin:0 0 10px 0; color:#0f172a;"><i class="fas fa-tags" style="color:#2563eb;"></i> Entradas por Meio de Pagamento</h4>
-                    <div style="display:flex; flex-direction:column; gap:8px; font-size:0.88rem;">
-                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('dinheiro', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['dinheiro'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('pix_manual', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['pix_manual'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('mercadopago', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['mercadopago'], 2, ',', '.'); ?></strong></div>
-                        <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('cartao', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['cartao'], 2, ',', '.'); ?></strong></div>
-                        <?php if ($paidByMethod['inter'] > 0): ?>
-                            <div style="display:flex; justify-content:space-between; align-items:center;"><?php echo sge_render_payment_tag('inter', 'Pago'); ?><strong>R$ <?php echo number_format($paidByMethod['inter'], 2, ',', '.'); ?></strong></div>
-                        <?php endif; ?>
-                    </div>
-                </div>
-            </div>
-
-            <div class="ux-card" style="padding:18px; margin-bottom:16px;">
-                <h4 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-exchange-alt" style="color:#0f766e;"></i> Transferência entre Caixas / Movimentação Manual</h4>
-                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end;">
-                    <?php echo csrfField(); ?>
-                    <input type="hidden" name="action" value="add_cash_movement">
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Tipo</label>
-                        <select name="mov_type" class="fin-input" onchange="toggleBoxSelectors(this.value)">
-                            <option value="transferencia">Transferência entre Caixas</option>
-                            <option value="deposito_banco">Depósito no Banco (Raro)</option>
-                            <option value="entrada">Entrada Extra (Bilheteria / Assessoria)</option>
-                            <option value="saida">Saída / Retirada Manual</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
-                        <select name="mov_category" class="fin-input">
-                            <?php foreach (sge_get_cash_inflow_categories($pdo) as $inKey => $inLabel): ?>
-                                <option value="<?php echo htmlspecialchars($inKey); ?>"><?php echo htmlspecialchars($inLabel); ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div id="originBoxWrap">
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Caixa Origem</label>
-                        <select name="origin_box" class="fin-input">
-                            <option value="caixa_fisico">Caixa Físico (Dinheiro)</option>
-                            <option value="conta_digital">Conta Digital (Mercado Pago/Banco)</option>
-                        </select>
-                    </div>
-                    <div id="destBoxWrap">
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Caixa Destino</label>
-                        <select name="destination_box" class="fin-input">
-                            <option value="conta_digital">Conta Digital (Mercado Pago/Banco)</option>
-                            <option value="caixa_fisico">Caixa Físico (Dinheiro)</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor (R$)</label>
-                        <input type="text" name="mov_amount" required placeholder="0,00" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Data</label>
-                        <input type="date" name="mov_date" value="<?php echo date('Y-m-d'); ?>" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Motivo / Descrição</label>
-                        <input type="text" name="mov_description" required placeholder="Ex: Depósito / Troco" class="fin-input">
-                    </div>
-                    <div>
-                        <button type="submit" class="btn-bulk" style="width:100%; background:#0f766e; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
-                            <i class="fas fa-check"></i> Registrar
-                        </button>
-                    </div>
-                </form>
-            </div>
-
-            <div class="ux-card" style="padding:0; overflow:hidden;">
-                <div class="table-responsive">
-                    <table class="fin-table">
-                        <thead>
-                            <tr><th>Data</th><th>Tipo / Categoria</th><th>Origem → Destino</th><th>Descrição</th><th>Valor</th><th>Registrado por</th></tr>
-                        </thead>
-                        <tbody>
-                            <?php if (!empty($cashMovements)): ?>
-                                <?php foreach ($cashMovements as $cm): ?>
-                                    <tr>
-                                        <td><?php echo date('d/m/Y H:i', strtotime($cm['movement_date'])); ?></td>
-                                        <td>
-                                            <span class="badge-course"><?php echo htmlspecialchars(strtoupper(str_replace('_', ' ', $cm['type']))); ?></span>
-                                            <?php if (!empty($cm['category'])): ?>
-                                                <div style="font-size:0.75rem; color:#475569; margin-top:2px;"><?php echo htmlspecialchars($cm['category']); ?></div>
-                                            <?php endif; ?>
-                                        </td>
-                                        <td><?php echo htmlspecialchars($cm['origin_box']); ?><?php echo $cm['destination_box'] ? ' → ' . htmlspecialchars($cm['destination_box']) : ''; ?></td>
-                                        <td><?php echo htmlspecialchars($cm['description']); ?></td>
-                                        <td><strong>R$ <?php echo number_format((float)$cm['amount'], 2, ',', '.'); ?></strong></td>
-                                        <td><?php echo htmlspecialchars($cm['userFirst'] ?? 'Sistema'); ?></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php else: ?>
-                                <tr><td colspan="6" style="text-align:center; padding:30px; color:#999;">Nenhuma movimentação/transferência registrada neste período.</td></tr>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+            <?php $renderCaixaContent(); ?>
         </div>
 
         <!-- ABA 4: REPASSES (COMISSÕES + PAGAMENTOS PIX/DINHEIRO) -->
@@ -1255,165 +1491,7 @@ $dataCourses = array_values($chartCourses);
 
         <!-- ABA 5: PATRIMÔNIO & DEPRECIAÇÃO -->
         <div id="patrimonio" class="tab-content <?php echo $activeTab === 'patrimonio' ? 'active' : ''; ?>">
-            <div class="kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom:16px;">
-                <div class="kpi-card-fin blue">
-                    <label>Valor de Aquisição (Ativos)</label>
-                    <h3>R$ <?php echo number_format($patTotalAcq, 2, ',', '.'); ?></h3>
-                    <small><?php echo count($patrimonyAssets); ?> bem(ns) cadastrado(s)</small>
-                </div>
-                <div class="kpi-card-fin orange">
-                    <label>Depreciação Acumulada</label>
-                    <h3 style="color:#b45309;">R$ <?php echo number_format($patTotalAccDep, 2, ',', '.'); ?></h3>
-                    <small>Desgaste contábil acumulado</small>
-                </div>
-                <div class="kpi-card-fin green">
-                    <label>Valor Contábil Atual</label>
-                    <h3 style="color:#15803d;">R$ <?php echo number_format($patTotalBook, 2, ',', '.'); ?></h3>
-                    <small>Patrimônio líquido dos bens</small>
-                </div>
-                <div class="kpi-card-fin red">
-                    <label>Depreciação Mensal</label>
-                    <h3>R$ <?php echo number_format($patMonthlyDep, 2, ',', '.'); ?></h3>
-                    <small>Método linear (padrão CPC 27 / RFB)</small>
-                </div>
-            </div>
-
-            <div class="ux-card" style="padding:18px; margin-bottom:16px; border-left:4px solid #2563eb;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <div>
-                        <h4 style="margin:0; color:#0f172a;"><i class="fas fa-plus-circle" style="color:#2563eb;"></i> Cadastrar Bem / Equipamento no Patrimônio</h4>
-                        <small style="color:#64748b;">A depreciação é calculada automaticamente: <code>(Valor Compra − Valor Residual) ÷ Vida Útil (meses)</code>.</small>
-                    </div>
-                </div>
-                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap:10px; align-items:end;">
-                    <?php echo csrfField(); ?>
-                    <input type="hidden" name="action" value="add_patrimony_asset">
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Tombo / Código</label>
-                        <input type="text" name="pat_code" placeholder="Ex: CCRN-001" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Equipamento / Bem *</label>
-                        <input type="text" name="pat_name" required placeholder="Ex: Caixa JBL / Violão" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
-                        <select name="pat_category" class="fin-input" onchange="suggestAssetUsefulLife(this.value)">
-                            <option value="Instrumentos Musicais">Instrumentos Musicais (10 anos)</option>
-                            <option value="Áudio & Som">Áudio & Caixas de Som (10 anos)</option>
-                            <option value="Microfones & Cabos">Microfones & Acessórios (5 anos)</option>
-                            <option value="Informática / Eletrônicos">Informática / Eletrônicos (5 anos)</option>
-                            <option value="Móveis & Estrutura">Móveis & Estrutura (10 anos)</option>
-                            <option value="Figurino & Cenário">Figurino & Cenário (5 anos)</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Data Aquisição *</label>
-                        <input type="date" name="pat_acq_date" value="<?php echo date('Y-m-d'); ?>" required class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Compra (R$) *</label>
-                        <input type="text" name="pat_acq_value" required placeholder="0,00" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Residual (R$)</label>
-                        <input type="text" name="pat_res_value" value="0,00" class="fin-input" title="Valor estimado ao final da vida útil">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Vida Útil (meses)</label>
-                        <input type="number" name="pat_life_months" id="patLifeMonthsInput" min="1" max="600" value="120" required class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Localização / Sala</label>
-                        <input type="text" name="pat_location" placeholder="Ex: Sala 1 / Auditório" class="fin-input">
-                    </div>
-                    <div>
-                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Nº Série (opcional)</label>
-                        <input type="text" name="pat_serial" placeholder="S/N" class="fin-input">
-                    </div>
-                    <div>
-                        <button type="submit" class="btn-bulk" style="width:100%; background:#2563eb; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
-                            <i class="fas fa-save"></i> Cadastrar Bem
-                        </button>
-                    </div>
-                </form>
-            </div>
-
-            <div class="ux-card" style="padding:0; overflow:hidden;">
-                <div class="table-responsive">
-                    <table class="fin-table">
-                        <thead>
-                            <tr>
-                                <th>Tombo / Bem</th>
-                                <th>Categoria / Local</th>
-                                <th>Aquisição</th>
-                                <th>Depreciação / Mês</th>
-                                <th>Acumulada (% Vida)</th>
-                                <th>Valor Atual</th>
-                                <th>Estado</th>
-                                <th width="90">Ações</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <?php if (!empty($patrimonyAssets)): ?>
-                                <?php foreach ($patrimonyAssets as $pa): $d = $pa['dep']; ?>
-                                    <tr>
-                                        <td>
-                                            <?php if (!empty($pa['patrimony_code'])): ?>
-                                                <span class="badge-course" style="font-family:monospace;"><?php echo htmlspecialchars($pa['patrimony_code']); ?></span>
-                                            <?php endif; ?>
-                                            <strong><?php echo htmlspecialchars($pa['name']); ?></strong>
-                                            <?php if (!empty($pa['serial_number'])): ?>
-                                                <div style="font-size:0.74rem; color:#64748b;">S/N: <?php echo htmlspecialchars($pa['serial_number']); ?></div>
-                                            <?php endif; ?>
-                                        </td>
-                                        <td>
-                                            <span class="badge-course"><?php echo htmlspecialchars($pa['category']); ?></span>
-                                            <?php if (!empty($pa['location'])): ?>
-                                                <div style="font-size:0.75rem; color:#64748b; margin-top:2px;"><i class="fas fa-map-marker-alt"></i> <?php echo htmlspecialchars($pa['location']); ?></div>
-                                            <?php endif; ?>
-                                        </td>
-                                        <td>
-                                            <strong>R$ <?php echo number_format((float)$pa['acquisition_value'], 2, ',', '.'); ?></strong>
-                                            <div style="font-size:0.75rem; color:#64748b;"><?php echo date('d/m/Y', strtotime($pa['acquisition_date'])); ?> · <?php echo (int)$pa['useful_life_months']; ?>m</div>
-                                        </td>
-                                        <td style="color:#b45309; font-weight:600;">R$ <?php echo number_format($d['monthly_depreciation'], 2, ',', '.'); ?></td>
-                                        <td>
-                                            <div>R$ <?php echo number_format($d['accumulated_depreciation'], 2, ',', '.'); ?> <small>(<?php echo number_format($d['depreciated_pct'], 0); ?>%)</small></div>
-                                            <div style="height:5px; width:100px; background:#e2e8f0; border-radius:999px; overflow:hidden; margin-top:4px;">
-                                                <div style="height:100%; width:<?php echo min(100, round($d['depreciated_pct'])); ?>%; background:#f59e0b;"></div>
-                                            </div>
-                                        </td>
-                                        <td style="color:#15803d; font-weight:700;">R$ <?php echo number_format($d['current_book_value'], 2, ',', '.'); ?></td>
-                                        <td>
-                                            <form method="POST" style="display:inline;">
-                                                <?php echo csrfField(); ?>
-                                                <input type="hidden" name="action" value="update_patrimony_status">
-                                                <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
-                                                <select name="pat_new_status" onchange="this.form.submit()" class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
-                                                    <option value="Em uso" <?php echo $pa['condition_status'] === 'Em uso' ? 'selected' : ''; ?>>Em uso</option>
-                                                    <option value="Em manutenção" <?php echo $pa['condition_status'] === 'Em manutenção' ? 'selected' : ''; ?>>Em manutenção</option>
-                                                    <option value="Baixado" <?php echo $pa['condition_status'] === 'Baixado' ? 'selected' : ''; ?>>Baixado</option>
-                                                </select>
-                                            </form>
-                                        </td>
-                                        <td>
-                                            <form method="POST" style="display:inline;" onsubmit="return confirm('Excluir este bem do patrimônio?');">
-                                                <?php echo csrfField(); ?>
-                                                <input type="hidden" name="action" value="delete_patrimony_asset">
-                                                <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
-                                                <button type="submit" class="btn-icon" style="color:#dc2626;" title="Excluir"><i class="fas fa-trash-alt"></i></button>
-                                            </form>
-                                        </td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php else: ?>
-                                <tr><td colspan="8" style="text-align:center; padding:30px; color:#999;">Nenhum equipamento ou bem cadastrado no patrimônio ainda.</td></tr>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
+            <?php $renderPatrimonioContent(); ?>
         </div>
     </div>
 </div>
@@ -1447,12 +1525,7 @@ $dataCourses = array_values($chartCourses);
     </div>
 </div>
 
-<!-- MODAL: PAGAR DESPESA PENDENTE -->
-<div id="payExpenseModal" class="modal-overlay" style="display:none;">
-    <div class="modal-content-custom" style="max-width:420px; text-align:left;">
-        <h3 style="margin-top:0;">Pagar Despesa</h3>
-        <p id="payExpenseTitle" style="margin-bottom:14px;"></p>
-        <form method="POST">
+        <form method="POST" data-ajax-fin="1">
             <?php echo csrfField(); ?>
             <input type="hidden" name="action" value="pay_expense">
             <input type="hidden" name="expense_id" id="payExpenseId">
@@ -1474,12 +1547,7 @@ $dataCourses = array_values($chartCourses);
     </div>
 </div>
 
-<!-- MODAL: PAGAR REPASSE AO PROFESSOR -->
-<div id="payoutModal" class="modal-overlay" style="display:none;">
-    <div class="modal-content-custom" style="max-width:450px; text-align:left;">
-        <h3 style="margin-top:0;">Registrar Repasse ao Professor</h3>
-        <p id="payoutTeacherLabel" style="margin-bottom:14px; font-weight:600; color:#0f172a;"></p>
-        <form method="POST">
+        <form method="POST" data-ajax-fin="1">
             <?php echo csrfField(); ?>
             <input type="hidden" name="action" value="pay_teacher_payout">
             <input type="hidden" name="payout_teacher_id" id="payoutTeacherId">
@@ -1526,6 +1594,56 @@ $dataCourses = array_values($chartCourses);
         </form>
     </div>
 </div>
+
+<!-- MODAL: EDITAR DESPESA FIXA MENSAL -->
+<div id="editRecurringModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content-custom" style="max-width:450px; text-align:left;">
+        <h3 style="margin-top:0;">Editar Despesa Fixa Mensal</h3>
+        <p style="font-size:0.82rem; color:#64748b; margin-top:0;">A alteração passa a valer de hoje em diante, preservando histórico e meses já pagos.</p>
+        <form method="POST" data-ajax-fin="1">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="edit_recurring_expense">
+            <input type="hidden" name="rec_id" id="editRecId">
+            <div style="margin-bottom:10px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Descrição</label>
+                <input type="text" name="rec_description" id="editRecDesc" required class="fin-input">
+            </div>
+            <div style="margin-bottom:10px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Categoria</label>
+                <select name="rec_category" id="editRecCat" class="fin-input">
+                    <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
+                        <option value="<?php echo htmlspecialchars($catKey); ?>"><?php echo htmlspecialchars($catLabel); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+                <div>
+                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Novo Valor (R$)</label>
+                    <input type="text" name="rec_amount" id="editRecAmt" required class="fin-input">
+                </div>
+                <div>
+                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Dia Vencimento</label>
+                    <input type="number" name="rec_due_day" id="editRecDay" min="1" max="28" required class="fin-input">
+                </div>
+            </div>
+            <div style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Meio Padrão</label>
+                <select name="rec_method" id="editRecMethod" class="fin-input">
+                    <option value="pix_manual">Pix</option>
+                    <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                    <option value="transferencia">Transferência</option>
+                    <option value="boleto">Boleto</option>
+                </select>
+            </div>
+            <div class="modal-actions-custom">
+                <button type="button" class="btn-modal-cancel" onclick="document.getElementById('editRecurringModal').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn-modal-confirm">Salvar Alterações</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div id="finToast" style="display:none; position:fixed; top:20px; right:20px; z-index:10050; padding:12px 18px; border-radius:10px; font-weight:600; font-size:0.88rem; box-shadow:0 10px 25px rgba(15,23,42,0.18); max-width:380px;"></div>
 
 <style>
 .fin-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.88rem; box-sizing: border-box; background: #fff; }
@@ -1667,15 +1785,78 @@ $dataCourses = array_values($chartCourses);
         document.getElementById('confirmModal').style.display = 'none';
         paymentIdToConfirm = null;
     }
+    function showFinToast(msg, type = 'success') {
+        const toast = document.getElementById('finToast');
+        if (!toast) return;
+        const ok = (type !== 'danger');
+        toast.style.background = ok ? '#f0fdf4' : '#fef2f2';
+        toast.style.color = ok ? '#166534' : '#991b1b';
+        toast.style.border = ok ? '1px solid #bbf7d0' : '1px solid #fecaca';
+        toast.innerHTML = `<i class="fas ${ok ? 'fa-check-circle' : 'fa-exclamation-circle'}" style="margin-right:6px;"></i> ${msg}`;
+        toast.style.display = 'block';
+        clearTimeout(window._finToastTimer);
+        window._finToastTimer = setTimeout(() => { toast.style.display = 'none'; }, 4000);
+    }
+
+    function submitFinAjaxForm(form) {
+        if (!form) return;
+        const fd = new FormData(form);
+        fd.set('ajax', '1');
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+
+        fetch('financial.php' + window.location.search, {
+            method: 'POST',
+            body: fd,
+            credentials: 'same-origin'
+        })
+        .then(r => r.json())
+        .then(res => {
+            if (submitBtn) submitBtn.disabled = false;
+            if (res && res.tab && typeof res.html === 'string') {
+                const container = document.getElementById(res.tab);
+                if (container) container.innerHTML = res.html;
+                if (res.tab === 'recebiveis') bindRecebiveisCheckboxes();
+            }
+            ['confirmModal', 'payExpenseModal', 'payoutModal', 'editRecurringModal'].forEach(id => {
+                const m = document.getElementById(id);
+                if (m) m.style.display = 'none';
+            });
+            if (res && res.message) showFinToast(res.message, res.msgType || 'success');
+        })
+        .catch(() => {
+            if (submitBtn) submitBtn.disabled = false;
+            showFinToast('Erro ao processar solicitação.', 'danger');
+        });
+    }
+
+    document.addEventListener('submit', function(e) {
+        const form = e.target;
+        if (form && form.matches('form[data-ajax-fin="1"]')) {
+            e.preventDefault();
+            submitFinAjaxForm(form);
+        }
+    });
+
+    function openEditRecurringModal(id, desc, cat, amt, day, method) {
+        document.getElementById('editRecId').value = id;
+        document.getElementById('editRecDesc').value = desc;
+        document.getElementById('editRecCat').value = cat;
+        document.getElementById('editRecAmt').value = amt;
+        document.getElementById('editRecDay').value = day;
+        document.getElementById('editRecMethod').value = method;
+        document.getElementById('editRecurringModal').style.display = 'flex';
+    }
+
     function confirmPayment() {
         const methodVal = document.getElementById('modalPayMethod').value;
         const notesVal = document.getElementById('modalPayNotes').value;
         if (paymentIdToConfirm === 'BULK') {
             document.getElementById('bulkMethodInput').value = methodVal;
             document.getElementById('bulkNotesInput').value = notesVal;
-            document.getElementById('bulkForm').submit();
+            submitFinAjaxForm(document.getElementById('bulkForm'));
         } else if (paymentIdToConfirm) {
-            let form = document.createElement('form'); form.method = 'POST';
+            let form = document.createElement('form');
             let csrf = document.querySelector('#bulkForm input[name="csrf_token"]');
             if (csrf) {
                 let cIn = document.createElement('input'); cIn.type = 'hidden'; cIn.name = 'csrf_token'; cIn.value = csrf.value;
@@ -1685,7 +1866,7 @@ $dataCourses = array_values($chartCourses);
                 let inp = document.createElement('input'); inp.type = 'hidden'; inp.name = k; inp.value = v;
                 form.appendChild(inp);
             });
-            document.body.appendChild(form); form.submit();
+            submitFinAjaxForm(form);
         }
     }
 
@@ -1801,7 +1982,7 @@ $dataCourses = array_values($chartCourses);
     }
 
     window.onclick = function(event) {
-        ['confirmModal', 'payExpenseModal', 'payoutModal'].forEach(id => {
+        ['confirmModal', 'payExpenseModal', 'payoutModal', 'editRecurringModal'].forEach(id => {
             let m = document.getElementById(id);
             if (event.target === m) m.style.display = 'none';
         });
