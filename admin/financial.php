@@ -154,6 +154,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $movAmt = (float)$_POST['mov_amount'];
         }
         $movDesc = trim($_POST['mov_description'] ?? '');
+        $movCat = trim($_POST['mov_category'] ?? 'Outros');
         $movDate = !empty($_POST['mov_date']) ? ($_POST['mov_date'] . ' ' . date('H:i:s')) : date('Y-m-d H:i:s');
         $movNotes = trim($_POST['mov_notes'] ?? '');
 
@@ -164,10 +165,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $msgType = "danger";
             $msgContent = "Na transferência entre caixas, a origem e o destino precisam ser diferentes.";
         } else {
-            $stMov = $pdo->prepare("INSERT INTO cash_movements (type, origin_box, destination_box, amount, description, movement_date, created_by, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-            $stMov->execute([$movType, $originBox, $destBox, $movAmt, $movDesc, $movDate, $currentUserId, $movNotes]);
+            $stMov = $pdo->prepare("INSERT INTO cash_movements (type, category, origin_box, destination_box, amount, description, movement_date, created_by, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $stMov->execute([$movType, $movCat, $originBox, $destBox, $movAmt, $movDesc, $movDate, $currentUserId, $movNotes]);
             $msgType = "success";
             $msgContent = "Movimentação de caixa registrada com sucesso.";
+        }
+    } elseif ($postAction === 'add_recurring_expense') {
+        $activeTab = 'despesas';
+        $rDesc = trim($_POST['rec_description'] ?? '');
+        $rCat = trim($_POST['rec_category'] ?? 'Pró-labore');
+        $rAmt = (float)str_replace(',', '.', str_replace('.', '', $_POST['rec_amount'] ?? '0'));
+        if ($rAmt <= 0 && is_numeric($_POST['rec_amount'] ?? null)) {
+            $rAmt = (float)$_POST['rec_amount'];
+        }
+        $rDay = max(1, min(28, (int)($_POST['rec_due_day'] ?? 5)));
+        $rMethod = trim($_POST['rec_method'] ?? 'pix_manual');
+        if ($rDesc === '' || $rAmt <= 0) {
+            $msgType = "danger";
+            $msgContent = "Informe descrição e valor válido para a despesa fixa mensal.";
+        } else {
+            $stRec = $pdo->prepare("INSERT INTO recurring_expenses (description, category, amount, due_day, default_method, active, created_by) VALUES (?, ?, ?, ?, ?, 1, ?)");
+            $stRec->execute([$rDesc, $rCat, $rAmt, $rDay, $rMethod, $currentUserId]);
+            sge_generate_recurring_expenses_for_month($pdo, $closingMonthParam, $currentUserId);
+            $msgType = "success";
+            $msgContent = "Despesa fixa \"" . htmlspecialchars($rDesc) . "\" configurada e gerada para o mês atual.";
+        }
+    } elseif ($postAction === 'toggle_recurring_expense') {
+        $activeTab = 'despesas';
+        $rId = (int)($_POST['rec_id'] ?? 0);
+        if ($rId > 0) {
+            $pdo->prepare("UPDATE recurring_expenses SET active = IF(active = 1, 0, 1) WHERE id = ?")->execute([$rId]);
+            $msgType = "success";
+            $msgContent = "Status da despesa fixa atualizado.";
+        }
+    } elseif ($postAction === 'delete_recurring_expense') {
+        $activeTab = 'despesas';
+        $rId = (int)($_POST['rec_id'] ?? 0);
+        if ($rId > 0) {
+            $pdo->prepare("DELETE FROM recurring_expenses WHERE id = ?")->execute([$rId]);
+            $msgType = "success";
+            $msgContent = "Despesa fixa removida (lançamentos já gerados foram mantidos).";
         }
     } elseif ($postAction === 'pay_teacher_payout') {
         $activeTab = 'repasses';
@@ -574,7 +611,13 @@ if ($isAjaxRepasses) {
     exit;
 }
 
-// 4. DESPESAS DO PERÍODO
+// 4. DESPESAS DO PERÍODO (com geração automática das despesas fixas mensais)
+sge_generate_recurring_expenses_for_month($pdo, date('Y-m'), $currentUserId);
+if ($startMonth === $endMonth && $closingMonthParam !== date('Y-m')) {
+    sge_generate_recurring_expenses_for_month($pdo, $closingMonthParam, $currentUserId);
+}
+$recurringExpenses = $pdo->query("SELECT * FROM recurring_expenses ORDER BY active DESC, due_day ASC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+
 $stExpList = $pdo->prepare("
     SELECT fe.*, uc.firstName AS createdByFirst
     FROM financial_expenses fe
@@ -876,12 +919,9 @@ $dataCourses = array_values($chartCourses);
                     <div>
                         <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
                         <select name="exp_category" class="fin-input">
-                            <option value="Insumos">Insumos / Materiais</option>
-                            <option value="Aluguel">Aluguel / Condomínio</option>
-                            <option value="Utilidades">Água / Luz / Internet</option>
-                            <option value="Manutenção">Manutenção</option>
-                            <option value="Impostos">Impostos / Taxas</option>
-                            <option value="Outros">Outros</option>
+                            <?php foreach (sge_get_expense_categories() as $catKey => $catLabel): ?>
+                                <option value="<?php echo htmlspecialchars($catKey); ?>"><?php echo htmlspecialchars($catLabel); ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                     <div>
@@ -915,6 +955,79 @@ $dataCourses = array_values($chartCourses);
                         </button>
                     </div>
                 </form>
+            </div>
+
+            <div class="ux-card" style="padding: 18px; margin-bottom: 16px; border-left: 4px solid #7c3aed;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                    <div>
+                        <h4 style="margin:0; color:#0f172a;"><i class="fas fa-calendar-check" style="color:#7c3aed;"></i> Despesas Fixas Mensais (Pró-labore, Aluguel, etc.)</h4>
+                        <small style="color:#64748b;">Contas cadastradas aqui são geradas automaticamente todo mês como "A Pagar", sem precisar recadastrar.</small>
+                    </div>
+                </div>
+                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:10px; align-items:end; margin-bottom:14px;">
+                    <?php echo csrfField(); ?>
+                    <input type="hidden" name="action" value="add_recurring_expense">
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Descrição Fixa</label>
+                        <input type="text" name="rec_description" required placeholder="Ex: Pró-labore Direção" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                        <select name="rec_category" class="fin-input">
+                            <?php foreach (sge_get_expense_categories() as $catKey => $catLabel): ?>
+                                <option value="<?php echo htmlspecialchars($catKey); ?>" <?php echo $catKey === 'Pró-labore' ? 'selected' : ''; ?>><?php echo htmlspecialchars($catLabel); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Fixo (R$)</label>
+                        <input type="text" name="rec_amount" required placeholder="0,00" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Dia Vencimento</label>
+                        <input type="number" name="rec_due_day" min="1" max="28" value="5" required class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Meio Padrão</label>
+                        <select name="rec_method" class="fin-input">
+                            <option value="pix_manual">Pix</option>
+                            <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                            <option value="transferencia">Transferência</option>
+                            <option value="boleto">Boleto</option>
+                        </select>
+                    </div>
+                    <div>
+                        <button type="submit" class="btn-bulk" style="width:100%; background:#7c3aed; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                            <i class="fas fa-plus"></i> Fixar Mensal
+                        </button>
+                    </div>
+                </form>
+
+                <?php if (!empty($recurringExpenses)): ?>
+                <div style="display:flex; flex-wrap:wrap; gap:8px;">
+                    <?php foreach ($recurringExpenses as $rec): ?>
+                        <div style="display:inline-flex; align-items:center; gap:8px; background:<?php echo $rec['active'] ? '#f5f3ff' : '#f1f5f9'; ?>; border:1px solid <?php echo $rec['active'] ? '#ddd6fe' : '#e2e8f0'; ?>; padding:6px 10px; border-radius:8px; font-size:0.82rem;">
+                            <strong><?php echo htmlspecialchars($rec['description']); ?></strong>
+                            <span class="badge-course" style="font-size:0.72rem;"><?php echo htmlspecialchars($rec['category']); ?></span>
+                            <span>R$ <?php echo number_format((float)$rec['amount'], 2, ',', '.'); ?> (dia <?php echo (int)$rec['due_day']; ?>)</span>
+                            <form method="POST" style="display:inline;">
+                                <?php echo csrfField(); ?>
+                                <input type="hidden" name="action" value="toggle_recurring_expense">
+                                <input type="hidden" name="rec_id" value="<?php echo (int)$rec['id']; ?>">
+                                <button type="submit" style="border:none; background:transparent; cursor:pointer; color:<?php echo $rec['active'] ? '#16a34a' : '#64748b'; ?>; font-weight:700;" title="<?php echo $rec['active'] ? 'Pausar geração automática' : 'Reativar'; ?>">
+                                    <?php echo $rec['active'] ? 'Ativa' : 'Pausada'; ?>
+                                </button>
+                            </form>
+                            <form method="POST" style="display:inline;" onsubmit="return confirm('Remover esta despesa fixa?');">
+                                <?php echo csrfField(); ?>
+                                <input type="hidden" name="action" value="delete_recurring_expense">
+                                <input type="hidden" name="rec_id" value="<?php echo (int)$rec['id']; ?>">
+                                <button type="submit" style="border:none; background:transparent; cursor:pointer; color:#dc2626;" title="Excluir regra fixa"><i class="fas fa-trash-alt"></i></button>
+                            </form>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+                <?php endif; ?>
             </div>
 
             <div class="ux-card" style="padding: 0; overflow: hidden;">
@@ -1000,8 +1113,18 @@ $dataCourses = array_values($chartCourses);
                         <select name="mov_type" class="fin-input" onchange="toggleBoxSelectors(this.value)">
                             <option value="transferencia">Transferência entre Caixas</option>
                             <option value="deposito_banco">Depósito no Banco (Raro)</option>
-                            <option value="entrada">Reforço / Entrada no Caixa</option>
+                            <option value="entrada">Entrada Extra (Bilheteria / Assessoria)</option>
                             <option value="saida">Saída / Retirada Manual</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                        <select name="mov_category" class="fin-input">
+                            <option value="Transferência / Depósito">Transferência / Depósito</option>
+                            <option value="Bilheteria de Evento">Bilheteria de Evento</option>
+                            <option value="Assessoria Acadêmica">Assessoria Acadêmica</option>
+                            <option value="Troco / Reforço">Troco / Reforço</option>
+                            <option value="Outros">Outros</option>
                         </select>
                     </div>
                     <div id="originBoxWrap">
@@ -1042,14 +1165,19 @@ $dataCourses = array_values($chartCourses);
                 <div class="table-responsive">
                     <table class="fin-table">
                         <thead>
-                            <tr><th>Data</th><th>Tipo</th><th>Origem → Destino</th><th>Descrição</th><th>Valor</th><th>Registrado por</th></tr>
+                            <tr><th>Data</th><th>Tipo / Categoria</th><th>Origem → Destino</th><th>Descrição</th><th>Valor</th><th>Registrado por</th></tr>
                         </thead>
                         <tbody>
                             <?php if (!empty($cashMovements)): ?>
                                 <?php foreach ($cashMovements as $cm): ?>
                                     <tr>
                                         <td><?php echo date('d/m/Y H:i', strtotime($cm['movement_date'])); ?></td>
-                                        <td><span class="badge-course"><?php echo htmlspecialchars(strtoupper(str_replace('_', ' ', $cm['type']))); ?></span></td>
+                                        <td>
+                                            <span class="badge-course"><?php echo htmlspecialchars(strtoupper(str_replace('_', ' ', $cm['type']))); ?></span>
+                                            <?php if (!empty($cm['category'])): ?>
+                                                <div style="font-size:0.75rem; color:#475569; margin-top:2px;"><?php echo htmlspecialchars($cm['category']); ?></div>
+                                            <?php endif; ?>
+                                        </td>
                                         <td><?php echo htmlspecialchars($cm['origin_box']); ?><?php echo $cm['destination_box'] ? ' → ' . htmlspecialchars($cm['destination_box']) : ''; ?></td>
                                         <td><?php echo htmlspecialchars($cm['description']); ?></td>
                                         <td><strong>R$ <?php echo number_format((float)$cm['amount'], 2, ',', '.'); ?></strong></td>

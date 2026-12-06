@@ -246,9 +246,11 @@ if (!function_exists('sge_ensure_financial_schema')) {
 
         try {
             $hasClosing = $pdo->query("SHOW TABLES LIKE 'closing_access_logs'")->rowCount() > 0;
+            $hasRecurring = $pdo->query("SHOW TABLES LIKE 'recurring_expenses'")->rowCount() > 0;
             $hasSettledBy = $pdo->query("SHOW COLUMNS FROM `payments` LIKE 'settled_by'")->rowCount() > 0;
             $hasPixKey = $pdo->query("SHOW COLUMNS FROM `users` LIKE 'pix_key'")->rowCount() > 0;
-            if ($hasClosing && $hasSettledBy && $hasPixKey) {
+            $hasCashCat = $pdo->query("SHOW COLUMNS FROM `cash_movements` LIKE 'category'")->rowCount() > 0;
+            if ($hasClosing && $hasRecurring && $hasSettledBy && $hasPixKey && $hasCashCat) {
                 return;
             }
         } catch (Exception $e) {
@@ -315,6 +317,19 @@ if (!function_exists('sge_ensure_financial_schema')) {
                 PRIMARY KEY (`id`),
                 KEY `idx_closing_user_month` (`user_id`, `reference_month`),
                 KEY `idx_closing_accessed_at` (`accessed_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `recurring_expenses` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `description` VARCHAR(255) NOT NULL,
+                `category` VARCHAR(100) NOT NULL DEFAULT 'Pró-labore',
+                `amount` DECIMAL(10,2) NOT NULL,
+                `due_day` TINYINT(2) NOT NULL DEFAULT 5,
+                `default_method` VARCHAR(50) NOT NULL DEFAULT 'pix_manual',
+                `active` TINYINT(1) NOT NULL DEFAULT 1,
+                `created_by` INT(11) NULL,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_rec_active` (`active`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         ];
         foreach ($ddls as $sql) {
@@ -326,6 +341,9 @@ if (!function_exists('sge_ensure_financial_schema')) {
             ['payments', 'settled_at', "ALTER TABLE `payments` ADD COLUMN `settled_at` DATETIME NULL AFTER `settled_by`"],
             ['payments', 'notes', "ALTER TABLE `payments` ADD COLUMN `notes` TEXT NULL AFTER `settled_at`"],
             ['users', 'pix_key', "ALTER TABLE `users` ADD COLUMN `pix_key` VARCHAR(255) NULL AFTER `role_title`"],
+            ['financial_expenses', 'recurring_id', "ALTER TABLE `financial_expenses` ADD COLUMN `recurring_id` INT(11) NULL AFTER `notes`"],
+            ['financial_expenses', 'reference_month', "ALTER TABLE `financial_expenses` ADD COLUMN `reference_month` VARCHAR(7) NULL AFTER `recurring_id`"],
+            ['cash_movements', 'category', "ALTER TABLE `cash_movements` ADD COLUMN `category` VARCHAR(80) NULL AFTER `type`"],
         ];
         foreach ($cols as [$tbl, $col, $sql]) {
             try {
@@ -333,6 +351,73 @@ if (!function_exists('sge_ensure_financial_schema')) {
                     $pdo->exec($sql);
                 }
             } catch (Exception $e) {}
+        }
+    }
+}
+
+if (!function_exists('sge_get_expense_categories')) {
+    function sge_get_expense_categories(): array
+    {
+        return [
+            'Pró-labore'           => 'Pró-labore',
+            'Assessoria Acadêmica' => 'Assessoria Acadêmica',
+            'Eventos / Bilheteria' => 'Eventos / Bilheteria',
+            'Imposto Funcultura'   => 'Imposto Funcultura',
+            'Insumos'              => 'Insumos / Materiais',
+            'Aluguel'              => 'Aluguel / Condomínio',
+            'Utilidades'           => 'Água / Luz / Internet',
+            'Manutenção'           => 'Manutenção',
+            'Impostos'             => 'Impostos / Taxas Gerais',
+            'Outros'               => 'Outros',
+        ];
+    }
+}
+
+if (!function_exists('sge_generate_recurring_expenses_for_month')) {
+    /**
+     * Gera automaticamente os lançamentos pendentes do mês (YYYY-MM) para cada despesa fixa ativa,
+     * sem duplicar registros já existentes naquela competência.
+     */
+    function sge_generate_recurring_expenses_for_month(PDO $pdo, string $yearMonth, int $userId = 0): int
+    {
+        if (!preg_match('/^\d{4}-\d{2}$/', $yearMonth)) {
+            return 0;
+        }
+        try {
+            $recs = $pdo->query("SELECT * FROM recurring_expenses WHERE active = 1 ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($recs)) return 0;
+
+            [$y, $m] = array_map('intval', explode('-', $yearMonth));
+            $daysInMonth = (int)date('t', strtotime($yearMonth . '-01'));
+            $created = 0;
+
+            $chk = $pdo->prepare("SELECT id FROM financial_expenses WHERE recurring_id = ? AND reference_month = ? AND status != 'Cancelado' LIMIT 1");
+            $ins = $pdo->prepare("INSERT INTO financial_expenses (description, category, amount, due_date, status, payment_method, created_by, notes, recurring_id, reference_month) VALUES (?, ?, ?, ?, 'Pendente', ?, ?, ?, ?, ?)");
+
+            foreach ($recs as $r) {
+                $rid = (int)$r['id'];
+                $chk->execute([$rid, $yearMonth]);
+                if ($chk->fetchColumn()) {
+                    continue;
+                }
+                $day = max(1, min($daysInMonth, (int)$r['due_day']));
+                $dueDate = sprintf('%04d-%02d-%02d', $y, $m, $day);
+                $ins->execute([
+                    $r['description'],
+                    $r['category'],
+                    (float)$r['amount'],
+                    $dueDate,
+                    $r['default_method'] ?: 'pix_manual',
+                    $userId ?: null,
+                    'Gerado automaticamente (despesa fixa mensal)',
+                    $rid,
+                    $yearMonth,
+                ]);
+                $created++;
+            }
+            return $created;
+        } catch (Exception $e) {
+            return 0;
         }
     }
 }

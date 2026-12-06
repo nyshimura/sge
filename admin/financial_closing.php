@@ -106,12 +106,15 @@ if ($exportAction === 'csv') {
         ], ';');
     }
     foreach ($movRows as $r) {
+        $labelType = ($r['type'] === 'entrada')
+            ? ('ENTRADA EXTRA (' . ($r['category'] ?: 'Caixa') . ')')
+            : ('MOVIMENTACAO CAIXA (' . strtoupper($r['type']) . ')');
         fputcsv($out, [
-            'MOVIMENTACAO CAIXA (' . strtoupper($r['type']) . ')',
+            $labelType,
             date('d/m/Y', strtotime($r['movement_date'])),
             $r['description'],
             $r['origin_box'] . ($r['destination_box'] ? ' -> ' . $r['destination_box'] : ''),
-            'Caixa',
+            $r['origin_box'] === 'caixa_fisico' ? 'Dinheiro' : 'Digital',
             number_format((float)$r['amount'], 2, ',', '.')
         ], ';');
     }
@@ -122,13 +125,23 @@ if ($exportAction === 'csv') {
 $pageTitle = "Fechamento Mensal";
 include '../includes/admin_header.php';
 
-// Totais por meio de pagamento
+// Totais por meio de pagamento (incluindo entradas extras: Bilheteria, Assessoria, etc.)
 $totIn = 0.0; $byMethod = [];
 foreach ($paidRows as $r) {
     $amt = (float)$r['amount'];
     $totIn += $amt;
     $mKey = sge_normalize_payment_method($r['method'] ?? null, 'Pago');
     $byMethod[$mKey] = ($byMethod[$mKey] ?? 0.0) + $amt;
+}
+$extraInRows = [];
+foreach ($movRows as $mr) {
+    if ($mr['type'] === 'entrada') {
+        $extraInRows[] = $mr;
+        $amt = (float)$mr['amount'];
+        $totIn += $amt;
+        $mKey = ($mr['origin_box'] === 'caixa_fisico') ? 'dinheiro' : 'pix_manual';
+        $byMethod[$mKey] = ($byMethod[$mKey] ?? 0.0) + $amt;
+    }
 }
 $totExp = 0.0;
 foreach ($expenseRows as $r) $totExp += (float)$r['amount'];
@@ -223,7 +236,8 @@ if (!$isAccountant) {
             <table class="fin-table">
                 <thead><tr><th>Data</th><th>Aluno</th><th>Curso</th><th>Meio</th><th>Valor</th></tr></thead>
                 <tbody>
-                    <?php if (!empty($paidRows)): foreach ($paidRows as $r): ?>
+                    <?php if (!empty($paidRows) || !empty($extraInRows)): ?>
+                        <?php foreach ($paidRows as $r): ?>
                         <tr>
                             <td><?php echo date('d/m/Y', strtotime($r['paymentDate'] ?: $r['dueDate'])); ?></td>
                             <td><?php echo htmlspecialchars(trim($r['firstName'] . ' ' . $r['lastName'])); ?></td>
@@ -231,7 +245,17 @@ if (!$isAccountant) {
                             <td><?php echo sge_render_payment_tag($r['method'] ?? null, 'Pago'); ?></td>
                             <td><strong>R$ <?php echo number_format((float)$r['amount'], 2, ',', '.'); ?></strong></td>
                         </tr>
-                    <?php endforeach; else: ?>
+                        <?php endforeach; ?>
+                        <?php foreach ($extraInRows as $er): ?>
+                        <tr>
+                            <td><?php echo date('d/m/Y', strtotime($er['movement_date'])); ?></td>
+                            <td><?php echo htmlspecialchars($er['description']); ?></td>
+                            <td><span class="badge-course"><?php echo htmlspecialchars($er['category'] ?: 'Entrada Extra'); ?></span></td>
+                            <td><?php echo sge_render_payment_tag($er['origin_box'] === 'caixa_fisico' ? 'dinheiro' : 'pix_manual', 'Pago'); ?></td>
+                            <td><strong>R$ <?php echo number_format((float)$er['amount'], 2, ',', '.'); ?></strong></td>
+                        </tr>
+                        <?php endforeach; ?>
+                    <?php else: ?>
                         <tr><td colspan="5" style="text-align:center; padding:20px; color:#999;">Sem entradas pagas no mês.</td></tr>
                     <?php endif; ?>
                 </tbody>
