@@ -332,11 +332,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $msgType = "danger";
                     $msgContent = "O valor final do repasse precisa ser maior que zero.";
                 } else {
+                    $newPaidAtRaw = trim($_POST['edit_payout_paid_at'] ?? '');
+                    $newPaidAt = !empty($newPaidAtRaw) ? date('Y-m-d H:i:s', strtotime($newPaidAtRaw)) : $oldRow['paid_at'];
+
                     $pdo->prepare("INSERT INTO teacher_payout_audit_logs (payout_id, edited_by, old_amount, new_amount, old_method, new_method, old_reference_month, new_reference_month, reason, edited_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
                         ->execute([$pId, $currentUserId, $oldAmt, $newAmt, (string)$oldRow['payment_method'], $newMethod, (string)$oldRow['reference_month'], $newRefMonth, $reason]);
 
-                    $pdo->prepare("UPDATE teacher_payouts SET reference_month = ?, paid_amount = ?, payment_method = ?, pix_key_used = ?, notes = ?, updated_by = ?, updated_at = NOW(), edit_reason = ? WHERE id = ?")
-                        ->execute([$newRefMonth, $newAmt, $newMethod, $newMethod === 'pix' ? ($newPixKey ?: null) : null, $newNotes, $currentUserId, $reason, $pId]);
+                    $pdo->prepare("UPDATE teacher_payouts SET reference_month = ?, paid_amount = ?, payment_method = ?, pix_key_used = ?, notes = ?, paid_at = ?, updated_by = ?, updated_at = NOW(), edit_reason = ? WHERE id = ?")
+                        ->execute([$newRefMonth, $newAmt, $newMethod, $newMethod === 'pix' ? ($newPixKey ?: null) : null, $newNotes, $newPaidAt, $currentUserId, $reason, $pId]);
 
                     $msgType = "success";
                     $msgContent = ($adjType === 'keep_amount')
@@ -353,17 +356,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $itemVal = (float)str_replace(',', '.', str_replace('.', '', $_POST['audit_item_amount'] ?? '0'));
         if ($itemVal <= 0 && is_numeric($_POST['audit_item_amount'] ?? null)) $itemVal = (float)$_POST['audit_item_amount'];
         $itemReason = trim($_POST['audit_item_reason'] ?? '');
+        $itemAuditWhy = trim($_POST['audit_item_audit_reason'] ?? '');
 
-        if ($logId <= 0 || $pId <= 0 || $itemVal <= 0 || $itemReason === '') {
+        if ($logId <= 0 || $pId <= 0 || $itemVal <= 0 || $itemReason === '' || $itemAuditWhy === '') {
             $msgType = "danger";
-            $msgContent = "Informe um valor válido e a descrição do item do extrato.";
+            $msgContent = "Informe valor válido, descrição do extrato e o motivo da correção.";
         } else {
             $allLogs = $pdo->prepare("SELECT * FROM teacher_payout_audit_logs WHERE payout_id = ? ORDER BY id ASC");
             $allLogs->execute([$pId]);
             $rows = $allLogs->fetchAll(PDO::FETCH_ASSOC);
             if (!empty($rows)) {
                 $running = (float)$rows[0]['old_amount'];
-                $updLog = $pdo->prepare("UPDATE teacher_payout_audit_logs SET old_amount = ?, new_amount = ?, reason = ? WHERE id = ?");
+                $updLog = $pdo->prepare("UPDATE teacher_payout_audit_logs SET old_amount = ?, new_amount = ?, reason = ?, edited_by = ?, edited_at = NOW() WHERE id = ?");
                 foreach ($rows as $r) {
                     $curDiff = (float)$r['new_amount'] - (float)$r['old_amount'];
                     if ((int)$r['id'] === $logId) {
@@ -373,13 +377,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         $rReason = $r['reason'];
                     }
                     $newRun = max(0.01, $running + $curDiff);
-                    $updLog->execute([$running, $newRun, $rReason, (int)$r['id']]);
+                    $updLog->execute([$running, $newRun, $rReason, $currentUserId, (int)$r['id']]);
                     $running = $newRun;
                 }
                 $pdo->prepare("UPDATE teacher_payouts SET paid_amount = ?, updated_by = ?, updated_at = NOW(), edit_reason = ? WHERE id = ?")
-                    ->execute([$running, $currentUserId, $itemReason, $pId]);
+                    ->execute([$running, $currentUserId, $itemAuditWhy, $pId]);
                 $msgType = "success";
-                $msgContent = "Item do extrato atualizado e total recalculado.";
+                $msgContent = "Item do extrato corrigido com auditoria e total recalculado.";
             }
         }
     }
@@ -662,15 +666,20 @@ foreach ($payoutHistory as $phRow) {
 
 $renderRepassesContent = function () use ($pdo, $periodLabel, $period, $year, $startMonth, $endMonth, $closingMonthParam, $commByTeacher, $payoutHistory) {
     $adjLogsByPayout = [];
+    $baseAmountByPayout = [];
     if (!empty($payoutHistory)) {
         $pIds = array_map(fn($r) => (int)$r['id'], $payoutHistory);
         $phP = implode(',', array_fill(0, count($pIds), '?'));
         $stAdj = $pdo->prepare("SELECT id, payout_id, old_amount, new_amount, reason FROM teacher_payout_audit_logs WHERE payout_id IN ($phP) ORDER BY id ASC");
         $stAdj->execute($pIds);
         foreach ($stAdj->fetchAll(PDO::FETCH_ASSOC) as $al) {
+            $pidKey = (int)$al['payout_id'];
+            if (!isset($baseAmountByPayout[$pidKey])) {
+                $baseAmountByPayout[$pidKey] = (float)$al['old_amount'];
+            }
             $diff = (float)$al['new_amount'] - (float)$al['old_amount'];
             if (abs($diff) >= 0.01) {
-                $adjLogsByPayout[(int)$al['payout_id']][] = [
+                $adjLogsByPayout[$pidKey][] = [
                     'id'     => (int)$al['id'],
                     'kind'   => $diff > 0 ? 'addition' : 'discount',
                     'amount' => abs($diff),
@@ -779,8 +788,12 @@ $renderRepassesContent = function () use ($pdo, $periodLabel, $period, $year, $s
                                     <?php endif; ?>
                                 </td>
                                 <td style="white-space:nowrap;">
-                                    <button type="button" class="btn-icon" title="Corrigir repasse / meio de pagamento" style="margin-right:4px; color:#2563eb;"
+                                    <?php $baseVal = $baseAmountByPayout[(int)$phRow['id']] ?? (float)$phRow['paid_amount']; ?>
+                                    <button type="button" class="btn-icon" title="Corrigir repasse / extrato do recibo" style="margin-right:4px; color:#2563eb;"
                                         data-adj-logs="<?php echo htmlspecialchars(json_encode($adjLogsByPayout[(int)$phRow['id']] ?? []), ENT_QUOTES, 'UTF-8'); ?>"
+                                        data-base-amt="<?php echo number_format($baseVal, 2, ',', ''); ?>"
+                                        data-paid-at="<?php echo date('Y-m-d\TH:i', strtotime($phRow['paid_at'])); ?>"
+                                        data-receipt-code="<?php echo htmlspecialchars($phRow['receipt_code'] ?: ('#' . $phRow['id']), ENT_QUOTES); ?>"
                                         onclick="openEditPayoutModal(this, <?php echo (int)$phRow['id']; ?>, '<?php echo htmlspecialchars(trim($phRow['firstName'] . ' ' . $phRow['lastName']), ENT_QUOTES); ?>', '<?php echo htmlspecialchars($phRow['reference_month'], ENT_QUOTES); ?>', '<?php echo number_format((float)$phRow['paid_amount'], 2, ',', ''); ?>', '<?php echo htmlspecialchars($phRow['payment_method'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['pix_key_used'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['notes'] ?? ''), ENT_QUOTES); ?>')">
                                         <i class="fas fa-edit"></i>
                                     </button>
@@ -1790,9 +1803,10 @@ if ($isAjaxPost) {
 
 <!-- MODAL: CORRIGIR REPASSE PAGO (COM AUDITORIA) -->
 <div id="editPayoutModal" class="modal-overlay" style="display:none;">
-    <div class="modal-content-custom" style="max-width:560px; max-height:90vh; overflow-y:auto; text-align:left;">
+    <div class="modal-content-custom" style="max-width:580px; max-height:90vh; overflow-y:auto; text-align:left;">
         <h3 style="margin-top:0;">Corrigir Repasse (Com Auditoria)</h3>
-        <p id="editPayoutTeacherLabel" style="margin-bottom:12px; font-weight:600; color:#0f172a;"></p>
+        <p id="editPayoutTeacherLabel" style="margin-bottom:10px; font-weight:600; color:#0f172a;"></p>
+        <div id="editPayoutReceiptSummary" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:0.82rem; color:#334155;"></div>
         <form method="POST" data-ajax-fin="1">
             <?php echo csrfField(); ?>
             <input type="hidden" name="action" value="edit_teacher_payout">
@@ -1803,14 +1817,18 @@ if ($isAjaxPost) {
                     <input type="month" name="edit_payout_ref_month" id="editPayoutRefMonth" required class="fin-input">
                 </div>
                 <div>
-                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Tipo de Ajuste</label>
-                    <select name="edit_payout_adj_type" id="editPayoutAdjType" class="fin-input" onchange="onEditPayoutAdjTypeChange()">
-                        <option value="keep_amount">Manter Valor (só alterar Meio/Dados)</option>
-                        <option value="addition">+ Aditivo / Incremento</option>
-                        <option value="discount">− Desconto</option>
-                        <option value="set_total">Definir Novo Total Direto</option>
-                    </select>
+                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Data/Hora do Pagamento</label>
+                    <input type="datetime-local" name="edit_payout_paid_at" id="editPayoutPaidAt" required class="fin-input">
                 </div>
+            </div>
+            <div style="margin-bottom:10px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Tipo de Ajuste de Valor</label>
+                <select name="edit_payout_adj_type" id="editPayoutAdjType" class="fin-input" onchange="onEditPayoutAdjTypeChange()">
+                    <option value="keep_amount">Manter Valor (só alterar Meio/Data/Obs.)</option>
+                    <option value="addition">+ Aditivo / Incremento</option>
+                    <option value="discount">− Desconto</option>
+                    <option value="set_total">Definir Novo Total Direto</option>
+                </select>
             </div>
             <div id="editPayoutAmtWrap" style="margin-bottom:10px;">
                 <label id="editPayoutAmtLabel" style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Valor do Aditivo (R$)</label>
@@ -2097,9 +2115,16 @@ if ($isAjaxPost) {
 
     function openEditPayoutModal(btn, id, name, refMonth, amt, method, pixKey, notes) {
         editPayoutCurrentBase = parseBrMoney(amt);
+        const recCode = btn.getAttribute('data-receipt-code') || ('#' + id);
+        const baseAmtStr = btn.getAttribute('data-base-amt') || amt;
+        const paidAtVal = btn.getAttribute('data-paid-at') || '';
+
         document.getElementById('editPayoutId').value = id;
-        document.getElementById('editPayoutTeacherLabel').textContent = name + ` (Atual: R$ ${editPayoutCurrentBase.toFixed(2).replace('.', ',')})`;
+        document.getElementById('editPayoutTeacherLabel').textContent = `${name} · Recibo ${recCode}`;
+        document.getElementById('editPayoutReceiptSummary').innerHTML =
+            `<strong>Resumo do Recibo:</strong> Valor Base Inicial: <strong>R$ ${baseAmtStr}</strong> · Total Líquido Atual: <strong style="color:#15803d;">R$ ${editPayoutCurrentBase.toFixed(2).replace('.', ',')}</strong>`;
         document.getElementById('editPayoutRefMonth').value = refMonth;
+        document.getElementById('editPayoutPaidAt').value = paidAtVal;
         document.getElementById('editPayoutAdjType').value = 'keep_amount';
         document.getElementById('editPayoutMethod').value = method;
         document.getElementById('editPayoutPixKey').value = pixKey || '';
@@ -2108,7 +2133,7 @@ if ($isAjaxPost) {
         document.getElementById('editPayoutPixWrap').style.display = (method === 'pix') ? 'block' : 'none';
         onEditPayoutAdjTypeChange();
 
-        // Renderiza ajustes existentes para edição rápida
+        // Renderiza ajustes existentes para edição rápida (sempre exigindo motivo)
         const adjWrap = document.getElementById('editPayoutExistingAdjWrap');
         const adjList = document.getElementById('editPayoutExistingAdjList');
         let logs = [];
@@ -2119,18 +2144,25 @@ if ($isAjaxPost) {
                 const safeReason = String(l.reason || '').replace(/"/g, '&quot;');
                 const amtStr = Number(l.amount).toFixed(2).replace('.', ',');
                 return `
-                    <form method="POST" data-ajax-fin="1" style="display:grid; grid-template-columns:110px 90px 1fr auto; gap:6px; align-items:center; background:#f8fafc; padding:6px 8px; border-radius:6px; border:1px solid #e2e8f0;">
+                    <form method="POST" data-ajax-fin="1" style="display:flex; flex-direction:column; gap:6px; background:#f8fafc; padding:8px; border-radius:8px; border:1px solid #e2e8f0;">
                         <input type="hidden" name="csrf_token" value="${csrfVal}">
                         <input type="hidden" name="action" value="edit_payout_audit_item">
                         <input type="hidden" name="audit_log_id" value="${l.id}">
                         <input type="hidden" name="audit_payout_id" value="${id}">
-                        <select name="audit_item_kind" class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
-                            <option value="addition" ${l.kind === 'addition' ? 'selected' : ''}>+ Aditivo</option>
-                            <option value="discount" ${l.kind === 'discount' ? 'selected' : ''}>− Desconto</option>
-                        </select>
-                        <input type="text" name="audit_item_amount" value="${amtStr}" required class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
-                        <input type="text" name="audit_item_reason" value="${safeReason}" required class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
-                        <button type="submit" style="background:#2563eb; color:#fff; border:none; padding:5px 8px; border-radius:6px; font-size:0.75rem; font-weight:600; cursor:pointer;" title="Salvar item"><i class="fas fa-save"></i></button>
+                        <div style="display:grid; grid-template-columns:115px 95px 1fr; gap:6px;">
+                            <select name="audit_item_kind" class="fin-input" style="padding:5px 6px; font-size:0.78rem;">
+                                <option value="addition" ${l.kind === 'addition' ? 'selected' : ''}>+ Aditivo</option>
+                                <option value="discount" ${l.kind === 'discount' ? 'selected' : ''}>− Desconto</option>
+                            </select>
+                            <input type="text" name="audit_item_amount" value="${amtStr}" required class="fin-input" style="padding:5px 6px; font-size:0.78rem;" title="Valor do ajuste">
+                            <input type="text" name="audit_item_reason" value="${safeReason}" required class="fin-input" style="padding:5px 6px; font-size:0.78rem;" placeholder="Descrição no recibo">
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center;">
+                            <input type="text" name="audit_item_audit_reason" required class="fin-input" style="padding:5px 8px; font-size:0.78rem; flex:1;" placeholder="Motivo desta correção * (auditoria)">
+                            <button type="submit" style="background:#2563eb; color:#fff; border:none; padding:6px 10px; border-radius:6px; font-size:0.76rem; font-weight:600; cursor:pointer; white-space:nowrap;">
+                                <i class="fas fa-save"></i> Corrigir Item
+                            </button>
+                        </div>
                     </form>
                 `;
             }).join('');
