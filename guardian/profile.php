@@ -28,27 +28,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $lastName  = trim($_POST['lastName'] ?? '');
         $phone     = trim($_POST['phone'] ?? '');
         $cpfRaw    = trim($_POST['cpf'] ?? '');
+        $rg        = trim($_POST['rg'] ?? '');
+        $address   = trim($_POST['address'] ?? '');
         $newPass   = trim($_POST['new_password'] ?? '');
 
-        if ($firstName === '' || $lastName === '') {
-            $feedback = '<div class="g-alert g-alert-err">Nome e sobrenome são obrigatórios.</div>';
-        } elseif ($cpfRaw !== '' && !isValidCPF($cpfRaw)) {
-            $feedback = '<div class="g-alert g-alert-err">CPF inválido. Verifique os 11 dígitos.</div>';
-        } else {
-            $cpfFmt = $cpfRaw !== '' ? formatCPF($cpfRaw) : null;
-            $pdo->prepare("UPDATE users SET firstName = ?, lastName = ?, phone = ?, cpf = ? WHERE id = ?")
-                ->execute([$firstName, $lastName, $phone !== '' ? $phone : null, $cpfFmt, $guardianId]);
-            $_SESSION['user_name'] = $firstName . ' ' . $lastName;
-
-            if ($newPass !== '') {
-                if (strlen($newPass) < 6) {
-                    $feedback = '<div class="g-alert g-alert-err">Dados salvos, mas a nova senha precisa ter no mínimo 6 caracteres.</div>';
-                } else {
-                    $pdo->prepare("UPDATE users SET password_hash = ? WHERE id = ?")->execute([password_hash($newPass, PASSWORD_DEFAULT), $guardianId]);
-                    $feedback = '<div class="g-alert g-alert-ok">Perfil e senha atualizados com sucesso!</div>';
-                }
+        $profilePicture = null;
+        if (isset($_FILES['profile_pic']) && $_FILES['profile_pic']['error'] === 0) {
+            $allowed = ['jpg', 'jpeg', 'png', 'webp'];
+            $ext = strtolower(pathinfo($_FILES['profile_pic']['name'], PATHINFO_EXTENSION));
+            if (in_array($ext, $allowed, true)) {
+                $data = file_get_contents($_FILES['profile_pic']['tmp_name']);
+                $mime = ($ext === 'jpg') ? 'jpeg' : $ext;
+                $profilePicture = 'data:image/' . $mime . ';base64,' . base64_encode($data);
             } else {
-                $feedback = '<div class="g-alert g-alert-ok">Perfil atualizado com sucesso!</div>';
+                $feedback = '<div class="g-alert g-alert-err">Formato de imagem inválido. Use JPG, PNG ou WEBP.</div>';
+            }
+        }
+
+        if ($feedback === '') {
+            if ($firstName === '' || $lastName === '') {
+                $feedback = '<div class="g-alert g-alert-err">Nome e sobrenome são obrigatórios.</div>';
+            } elseif ($cpfRaw !== '' && !isValidCPF($cpfRaw)) {
+                $feedback = '<div class="g-alert g-alert-err">CPF inválido. Verifique os 11 dígitos.</div>';
+            } else {
+                $cpfFmt = $cpfRaw !== '' ? formatCPF($cpfRaw) : null;
+                $sql = "UPDATE users SET firstName = ?, lastName = ?, phone = ?, cpf = ?, rg = ?, address = ?";
+                $params = [$firstName, $lastName, $phone !== '' ? $phone : null, $cpfFmt, $rg !== '' ? $rg : null, $address !== '' ? $address : null];
+                if ($profilePicture !== null) {
+                    $sql .= ", profilePicture = ?";
+                    $params[] = $profilePicture;
+                    $_SESSION['user_pic'] = $profilePicture;
+                }
+                $sql .= " WHERE id = ?";
+                $params[] = $guardianId;
+
+                $pdo->prepare($sql)->execute($params);
+                $_SESSION['user_name'] = $firstName . ' ' . $lastName;
+
+                if ($newPass !== '') {
+                    if (strlen($newPass) < 6) {
+                        $feedback = '<div class="g-alert g-alert-err">Dados salvos, mas a nova senha precisa ter no mínimo 6 caracteres.</div>';
+                    } else {
+                        $pdo->prepare("UPDATE users SET password_hash = ? WHERE id = ?")->execute([password_hash($newPass, PASSWORD_DEFAULT), $guardianId]);
+                        $feedback = '<div class="g-alert g-alert-ok">Perfil, foto e senha atualizados com sucesso!</div>';
+                    }
+                } else {
+                    $feedback = '<div class="g-alert g-alert-ok">Perfil atualizado com sucesso!</div>';
+                }
             }
         }
     }
@@ -69,7 +95,7 @@ try {
 } catch (Exception $e) {}
 
 $gFullName = trim(($me['firstName'] ?? '') . ' ' . ($me['lastName'] ?? ''));
-$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($gFullName) . "&background=27ae60&color=fff";
+$userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-avatars.com/api/?name=" . urlencode($gFullName) . "&background=27ae60&color=fff&size=140";
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -87,10 +113,18 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
         .g-alert { padding: 13px 16px; border-radius: 10px; margin-bottom: 16px; font-size: 0.9rem; font-weight: 600; }
         .g-alert-ok { background: #ecfdf5; color: #166534; border: 1px solid #bbf7d0; }
         .g-alert-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
-        .g-field { margin-bottom: 14px; }
-        .g-field label { display: block; font-size: 0.84rem; font-weight: 700; color: #334155; margin-bottom: 5px; }
-        .g-field input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.92rem; }
-        .g-btn-primary { background: #27ae60; color: #fff; border: none; padding: 11px 20px; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.92rem; }
+        .card-box-profile { background: #fff; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); padding: 32px; max-width: 820px; margin: 0 auto; }
+        .profile-upload-wrapper { display: flex; flex-direction: column; align-items: center; margin-bottom: 28px; }
+        .profile-img-preview { width: 132px; height: 132px; border-radius: 50%; object-fit: cover; border: 4px solid #fff; box-shadow: 0 4px 12px rgba(0,0,0,0.14); background: #f8f9fa; }
+        .btn-upload-label { margin-top: 14px; background: #f0f2f5; color: #333; padding: 8px 18px; border-radius: 20px; font-size: 0.85rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #ddd; transition: 0.2s; }
+        .btn-upload-label:hover { background: #e4e6eb; }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 18px; }
+        @media (max-width: 680px) { .form-grid { grid-template-columns: 1fr; } }
+        .span-2 { grid-column: 1 / -1; }
+        .form-group label { display: block; margin-bottom: 6px; font-weight: 600; color: #444; font-size: 0.88rem; }
+        .form-control-profile { width: 100%; padding: 11px 13px; border: 1px solid #cbd5e1; border-radius: 8px; box-sizing: border-box; font-size: 0.94rem; }
+        .btn-save-profile { background: #27ae60; color: #fff; padding: 12px 28px; border: none; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 0.95rem; display: inline-flex; align-items: center; gap: 8px; }
+        .btn-save-profile:hover { background: #219150; }
     </style>
 </head>
 <body>
@@ -112,7 +146,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
 
     <div class="main-content">
         <div class="top-bar" style="display:flex; justify-content:space-between; align-items:center;">
-            <h2 style="margin:0; font-size:1.1rem; font-weight:600; color:#333;">Meu Perfil (Responsável)</h2>
+            <h2 style="margin:0; font-size:1.1rem; font-weight:600; color:#333;">Editar Meu Perfil</h2>
             <div class="user-info">
                 <span class="header-user-name">Olá, <strong><?php echo htmlspecialchars(explode(' ', $gFullName)[0]); ?></strong></span>
                 <img src="<?php echo $userPic; ?>" alt="Perfil" class="header-avatar">
@@ -122,24 +156,33 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
 
         <div class="content-wrapper">
             <?php echo $feedback; ?>
-            <div class="card-box" style="max-width:620px;">
-                <h3 style="margin:0 0 16px 0; color:#0f172a;"><i class="fas fa-id-card" style="color:#27ae60;"></i> Meus Dados</h3>
-                <form method="POST">
+            <div class="card-box-profile">
+                <form method="POST" enctype="multipart/form-data">
                     <?php echo csrfField(); ?>
                     <input type="hidden" name="action" value="save_profile">
-                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-                        <div class="g-field"><label>Nome *</label><input type="text" name="firstName" required value="<?php echo htmlspecialchars($me['firstName'] ?? ''); ?>"></div>
-                        <div class="g-field"><label>Sobrenome *</label><input type="text" name="lastName" required value="<?php echo htmlspecialchars($me['lastName'] ?? ''); ?>"></div>
+
+                    <div class="profile-upload-wrapper">
+                        <img src="<?php echo $userPic; ?>" id="preview" class="profile-img-preview" alt="Foto de Perfil">
+                        <label for="profile_pic" class="btn-upload-label"><i class="fas fa-camera"></i> Alterar Foto</label>
+                        <input type="file" id="profile_pic" name="profile_pic" accept="image/jpeg,image/png,image/webp" style="display:none;" onchange="previewImage(this)">
                     </div>
-                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-                        <div class="g-field"><label>CPF</label><input type="text" name="cpf" maxlength="14" inputmode="numeric" placeholder="000.000.000-00" oninput="maskCPF(this)" value="<?php echo htmlspecialchars($me['cpf'] ?? ''); ?>"></div>
-                        <div class="g-field"><label>Telefone</label><input type="text" name="phone" value="<?php echo htmlspecialchars($me['phone'] ?? ''); ?>"></div>
+
+                    <h4 style="border-bottom: 2px solid #f1f2f6; padding-bottom: 12px; margin-bottom: 20px; color: #34495e; font-size: 1.1rem;">Dados Pessoais</h4>
+
+                    <div class="form-grid">
+                        <div class="form-group"><label>Nome *</label><input type="text" name="firstName" class="form-control-profile" required value="<?php echo htmlspecialchars($me['firstName'] ?? ''); ?>"></div>
+                        <div class="form-group"><label>Sobrenome *</label><input type="text" name="lastName" class="form-control-profile" required value="<?php echo htmlspecialchars($me['lastName'] ?? ''); ?>"></div>
+                        <div class="form-group"><label>E-mail</label><input type="email" class="form-control-profile" readonly style="background:#f1f5f9; color:#64748b; cursor:not-allowed;" value="<?php echo htmlspecialchars($me['email'] ?? ''); ?>"></div>
+                        <div class="form-group"><label>Telefone / WhatsApp</label><input type="text" name="phone" class="form-control-profile" value="<?php echo htmlspecialchars($me['phone'] ?? ''); ?>"></div>
+                        <div class="form-group"><label>CPF</label><input type="text" name="cpf" class="form-control-profile" maxlength="14" inputmode="numeric" placeholder="000.000.000-00" oninput="maskCPF(this)" value="<?php echo htmlspecialchars($me['cpf'] ?? ''); ?>"></div>
+                        <div class="form-group"><label>RG</label><input type="text" name="rg" class="form-control-profile" value="<?php echo htmlspecialchars($me['rg'] ?? ''); ?>"></div>
+                        <div class="form-group span-2"><label>Endereço Completo</label><input type="text" name="address" class="form-control-profile" value="<?php echo htmlspecialchars($me['address'] ?? ''); ?>"></div>
+                        <div class="form-group span-2"><label>Nova Senha (deixe em branco para manter a atual)</label><input type="password" name="new_password" class="form-control-profile" minlength="6" placeholder="Mínimo 6 caracteres"></div>
                     </div>
-                    <div class="g-field"><label>E-mail</label><input type="email" readonly style="background:#f1f5f9; color:#64748b; cursor:not-allowed;" value="<?php echo htmlspecialchars($me['email'] ?? ''); ?>"></div>
-                    <div class="g-field"><label>Nova Senha (deixe em branco para manter)</label><input type="password" name="new_password" minlength="6" placeholder="Mínimo 6 caracteres"></div>
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:16px;">
-                        <a href="index.php" style="color:#475569; text-decoration:none; font-weight:600; font-size:0.9rem;"><i class="fas fa-arrow-left"></i> Voltar</a>
-                        <button type="submit" class="g-btn-primary"><i class="fas fa-save"></i> Salvar Alterações</button>
+
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:24px; flex-wrap:wrap;">
+                        <a href="index.php" style="color:#475569; text-decoration:none; font-weight:600; font-size:0.9rem;"><i class="fas fa-arrow-left"></i> Voltar ao Portal</a>
+                        <button type="submit" class="btn-save-profile"><i class="fas fa-save"></i> Salvar Alterações</button>
                     </div>
                 </form>
             </div>
@@ -147,6 +190,13 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : "https://ui-a
     </div>
 
     <script>
+    function previewImage(input) {
+        if (input.files && input.files[0]) {
+            const reader = new FileReader();
+            reader.onload = e => { document.getElementById('preview').src = e.target.result; };
+            reader.readAsDataURL(input.files[0]);
+        }
+    }
     function maskCPF(input) {
         let v = (input.value || '').replace(/\D/g, '').slice(0, 11);
         v = v.replace(/(\d{3})(\d)/, '$1.$2');
