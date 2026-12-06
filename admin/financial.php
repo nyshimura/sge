@@ -1724,10 +1724,6 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Confirmar Pagamento</button>
             </div>
         </form>
-        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
-            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
-            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
-        </div>
     </div>
 </div>
 
