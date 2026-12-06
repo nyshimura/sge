@@ -93,9 +93,15 @@ $stmtEvt->execute([':sid' => $studentId]);
 $pendingEvents = $stmtEvt->fetchAll(PDO::FETCH_ASSOC);
 
 
-// Cálculo da mensalidade total ativa
+// Cálculo da mensalidade total ativa e cursos isentos (Bolsa 100%)
 $totalMensalidade = 0;
+$exemptCourseNames = [];
 foreach($activeCourses as $ac) {
+    $isExemptCourse = ((float)($ac['scholarshipPercentage'] ?? 0) >= 100) || ($ac['customMonthlyFee'] !== null && (float)$ac['customMonthlyFee'] == 0.0 && (float)$ac['monthlyFee'] > 0);
+    if ($isExemptCourse) {
+        $exemptCourseNames[] = $ac['name'];
+        continue;
+    }
     if (!empty($ac['customMonthlyFee']) && $ac['customMonthlyFee'] > 0) {
         $totalMensalidade += $ac['customMonthlyFee'];
     } elseif (!empty($ac['scholarshipPercentage']) && $ac['scholarshipPercentage'] > 0) {
@@ -427,6 +433,11 @@ foreach($activeCourses as $ac) {
                 <div class="section-header" style="margin-top:0;">
                     <h3 class="section-title"><i class="fas fa-file-invoice-dollar" style="color: #e74c3c;"></i> Pagamentos Pendentes</h3>
                 </div>
+                <?php if(!empty($exemptCourseNames)): ?>
+                    <div style="margin-bottom:10px; padding:10px 14px; border-radius:8px; background:#f3e8ff; border:1px solid #d8b4fe; color:#6b21a8; font-size:0.84rem; font-weight:600;">
+                        <i class="fas fa-award"></i> Bolsa 100% · Isento de mensalidade: <?php echo htmlspecialchars(implode(', ', $exemptCourseNames)); ?>
+                    </div>
+                <?php endif; ?>
                 
                 <?php if(count($openInvoices) > 0): ?>
                     <div class="table-responsive">

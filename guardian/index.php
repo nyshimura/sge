@@ -144,6 +144,7 @@ $childIds = array_map(fn($c) => (int)$c['id'], $children);
 // Carrega estatísticas consolidadas dos filhos
 $enrollmentsByChild = [];
 $pendingPayments = [];
+$exemptEnrollments = [];
 $pendingEvents = [];
 $pendingImageTerms = [];
 $changeRequests = [];
@@ -188,6 +189,22 @@ if (!empty($childIds)) {
     foreach ($pendingPayments as $pp) {
         $totalPendingAmount += (float)$pp['amount'];
     }
+
+    $exemptEnrollments = [];
+    try {
+        $stEx = $pdo->prepare("
+            SELECT u.firstName, u.lastName, c.name AS course_name
+            FROM enrollments e
+            JOIN users u ON u.id = e.studentId
+            JOIN courses c ON c.id = e.courseId
+            WHERE e.studentId IN ($ph)
+              AND e.status IN ('Aprovada', 'Ativo')
+              AND (COALESCE(e.scholarshipPercentage, 0) >= 100 OR (e.customMonthlyFee IS NOT NULL AND e.customMonthlyFee = 0 AND c.monthlyFee > 0))
+            ORDER BY u.firstName ASC, c.name ASC
+        ");
+        $stEx->execute($childIds);
+        $exemptEnrollments = $stEx->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {}
 
     try {
         $stImgT = $pdo->prepare("
@@ -415,6 +432,12 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
             <!-- Mensalidades Pendentes Consolidadas -->
             <div class="card-box" style="margin-bottom:20px;">
                 <h4 style="margin:0 0 12px 0; color:#0f172a;"><i class="fas fa-barcode" style="color:#27ae60;"></i> Mensalidades em Aberto dos Filhos</h4>
+                <?php if (!empty($exemptEnrollments)): ?>
+                    <div style="margin-bottom:12px; padding:10px 14px; border-radius:8px; background:#f3e8ff; border:1px solid #d8b4fe; color:#6b21a8; font-size:0.84rem; font-weight:600;">
+                        <i class="fas fa-award"></i> <strong>Bolsa 100% · Isento de mensalidade</strong> (sem geração de cobrança Pix):
+                        <?php echo htmlspecialchars(implode(' · ', array_map(fn($ex) => trim($ex['firstName'] . ' ' . $ex['lastName']) . ' (' . $ex['course_name'] . ')', $exemptEnrollments))); ?>
+                    </div>
+                <?php endif; ?>
                 <?php if (empty($pendingPayments)): ?>
                     <p style="margin:0; color:#64748b; font-size:0.88rem;">Nenhuma mensalidade pendente no momento.</p>
                 <?php else: ?>

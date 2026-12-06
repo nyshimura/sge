@@ -533,6 +533,65 @@ $stmt = $pdo->prepare($sqlPay);
 $stmt->execute($paramsList);
 $payments = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+// Quando o filtro for Isento (Bolsa 100%), inclui matrículas ativas 100% isentas que não geram cobrança em payments
+if ($scholarshipFilter === 'EXEMPT' && ($methodFilter === 'ALL' || strtolower($methodFilter) === 'isento') && ($statusFilter === 'ALL' || $statusFilter === 'PAID')) {
+    $exJoin = ($teacherFilter > 0) ? " JOIN course_teachers ct_ex ON e.courseId = ct_ex.courseId" : "";
+    $exWhere = [
+        "e.status IN ('Aprovada', 'Ativo')",
+        "(COALESCE(e.scholarshipPercentage, 0) >= 100 OR (e.customMonthlyFee IS NOT NULL AND e.customMonthlyFee = 0 AND c.monthlyFee > 0))"
+    ];
+    $exParams = [];
+    if ($searchStudent !== '') {
+        $exWhere[] = "CONCAT(u.firstName, ' ', COALESCE(u.lastName, '')) LIKE :q";
+        $exParams[':q'] = '%' . $searchStudent . '%';
+    }
+    if ($courseFilter > 0) {
+        $exWhere[] = "e.courseId = :cid";
+        $exParams[':cid'] = $courseFilter;
+    }
+    if ($teacherFilter > 0) {
+        $exWhere[] = "ct_ex.teacherId = :tid";
+        $exParams[':tid'] = $teacherFilter;
+    }
+    $existingKeys = [];
+    foreach ($payments as $ep) {
+        $existingKeys[((int)$ep['studentId']) . '-' . ((int)$ep['courseId'])] = true;
+    }
+    $sqlEx = "SELECT e.studentId, e.courseId, e.customMonthlyFee, e.scholarshipPercentage, e.customDueDay,
+                     u.firstName, u.lastName, c.name AS courseName, c.monthlyFee AS standard_fee
+              FROM enrollments e
+              JOIN users u ON u.id = e.studentId
+              JOIN courses c ON c.id = e.courseId
+              $exJoin
+              WHERE " . implode(" AND ", $exWhere) . "
+              ORDER BY u.firstName ASC, c.name ASC";
+    $stEx = $pdo->prepare($sqlEx);
+    $stEx->execute($exParams);
+    foreach ($stEx->fetchAll(PDO::FETCH_ASSOC) as $exRow) {
+        $k = ((int)$exRow['studentId']) . '-' . ((int)$exRow['courseId']);
+        if (isset($existingKeys[$k])) continue;
+        $dueDay = min(28, max(1, (int)($exRow['customDueDay'] ?: 10)));
+        $payments[] = [
+            'id'                    => 0,
+            'is_virtual_exempt'     => true,
+            'studentId'             => (int)$exRow['studentId'],
+            'courseId'              => (int)$exRow['courseId'],
+            'firstName'             => $exRow['firstName'],
+            'lastName'              => $exRow['lastName'],
+            'courseName'            => $exRow['courseName'],
+            'standard_fee'          => (float)$exRow['standard_fee'],
+            'customMonthlyFee'      => $exRow['customMonthlyFee'],
+            'scholarshipPercentage' => (float)$exRow['scholarshipPercentage'],
+            'amount'                => 0.0,
+            'dueDate'               => sprintf('%04d-%02d-%02d', $year, $startMonth, $dueDay),
+            'status'                => 'Isento',
+            'method'                => 'isento',
+            'paymentDate'           => null,
+            'settledFirstName'      => null,
+        ];
+    }
+}
+
 $renderRecebiveisContent = function () use ($periodLabel, $period, $year, $startMonth, $endMonth, $payments) {
     ?>
     <div id="recebiveisMeta" data-period="<?php echo htmlspecialchars((string)$period); ?>" data-year="<?php echo (int)$year; ?>" data-start-month="<?php echo (int)$startMonth; ?>" data-end-month="<?php echo (int)$endMonth; ?>"></div>
@@ -577,17 +636,18 @@ $renderRecebiveisContent = function () use ($periodLabel, $period, $year, $start
                         <?php if(count($payments) > 0): ?>
                             <?php foreach($payments as $p): ?>
                             <?php
-                                $isLateRow = ($p['status'] === 'Atrasado' || ($p['status'] === 'Pendente' && $p['dueDate'] < date('Y-m-d')));
-                                $stClass = ($p['status'] == 'Pago') ? 'st-paid' : ($isLateRow ? 'st-late' : 'st-pending');
-                                $stLabel = ($p['status'] === 'Pendente' && $isLateRow) ? 'Atrasado' : $p['status'];
+                                $isVirtualExempt = !empty($p['is_virtual_exempt']);
+                                $isLateRow = !$isVirtualExempt && ($p['status'] === 'Atrasado' || ($p['status'] === 'Pendente' && $p['dueDate'] < date('Y-m-d')));
+                                $stClass = $isVirtualExempt ? 'st-exempt' : (($p['status'] == 'Pago') ? 'st-paid' : ($isLateRow ? 'st-late' : 'st-pending'));
+                                $stLabel = $isVirtualExempt ? 'Isento' : (($p['status'] === 'Pendente' && $isLateRow) ? 'Atrasado' : $p['status']);
                             ?>
                             <tr>
-                                <td style="text-align:center;"><?php if($p['status'] != 'Pago'): ?><input type="checkbox" name="payment_ids[]" value="<?php echo $p['id']; ?>" class="pay-check"><?php endif; ?></td>
+                                <td style="text-align:center;"><?php if(!$isVirtualExempt && $p['status'] != 'Pago'): ?><input type="checkbox" name="payment_ids[]" value="<?php echo $p['id']; ?>" class="pay-check"><?php endif; ?></td>
                                 <td>
                                     <strong style="display:block; color:#0f172a; line-height:1.25;"><?php echo htmlspecialchars($p['firstName'] . ' ' . $p['lastName']); ?></strong>
                                     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:4px;">
                                         <span class="badge-course" style="font-size:0.72rem; white-space:normal;"><?php echo htmlspecialchars($p['courseName']); ?></span>
-                                        <small style="color:#64748b; font-variant-numeric: tabular-nums;"><i class="far fa-calendar-alt"></i> <?php echo date('d/m/Y', strtotime($p['dueDate'])); ?></small>
+                                        <small style="color:#64748b; font-variant-numeric: tabular-nums;"><i class="far fa-calendar-alt"></i> <?php echo $isVirtualExempt ? 'Isento' : date('d/m/Y', strtotime($p['dueDate'])); ?></small>
                                     </div>
                                 </td>
                                 <td style="font-variant-numeric: tabular-nums;">
@@ -595,12 +655,14 @@ $renderRecebiveisContent = function () use ($periodLabel, $period, $year, $start
                                 </td>
                                 <td>
                                     <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
-                                        <span class="status-pill <?php echo $stClass; ?>"><?php echo $stLabel; ?></span>
+                                        <span class="status-pill <?php echo $stClass; ?>" <?php echo $isVirtualExempt ? 'style="background:#f3e8ff; color:#7e22ce;"' : ''; ?>><?php echo $stLabel; ?></span>
                                         <?php echo sge_render_payment_tag($p['method'] ?? null, $p['status']); ?>
                                     </div>
                                 </td>
                                 <td style="text-align:center;">
-                                    <?php if($p['status'] != 'Pago'): ?>
+                                    <?php if($isVirtualExempt): ?>
+                                        <small style="color:#7e22ce; font-weight:600;">Bolsa 100%</small>
+                                    <?php elseif($p['status'] != 'Pago'): ?>
                                         <button type="button" class="btn-icon" title="Confirmar Baixa" onclick="baixaIndividual(<?php echo $p['id']; ?>)"><i class="fas fa-check"></i></button>
                                     <?php else: ?>
                                         <small class="text-muted" title="<?php echo !empty($p['settledFirstName']) ? 'Baixa por ' . htmlspecialchars($p['settledFirstName']) : ''; ?>">
