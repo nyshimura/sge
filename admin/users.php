@@ -92,14 +92,20 @@ try {
     $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $activeCoursesByUser = [];
+    $inactiveEnrollmentsByUser = [];
     $childrenByGuardian = [];
     if (!empty($users)) {
         $uIds = array_map(fn($r) => (int)$r['id'], $users);
         $phU = implode(',', array_fill(0, count($uIds), '?'));
-        $stEnr = $pdo->prepare("SELECT e.studentId, c.name FROM enrollments e JOIN courses c ON c.id = e.courseId WHERE e.status = 'Aprovada' AND e.studentId IN ($phU) ORDER BY c.name ASC");
+        $stEnr = $pdo->prepare("SELECT e.studentId, e.status, e.end_reason, e.ended_at, c.name FROM enrollments e JOIN courses c ON c.id = e.courseId WHERE e.studentId IN ($phU) ORDER BY e.enrollmentDate DESC, c.name ASC");
         $stEnr->execute($uIds);
         foreach ($stEnr->fetchAll(PDO::FETCH_ASSOC) as $er) {
-            $activeCoursesByUser[(int)$er['studentId']][] = $er['name'];
+            $sid = (int)$er['studentId'];
+            if ($er['status'] === 'Aprovada') {
+                $activeCoursesByUser[$sid][] = $er['name'];
+            } else {
+                $inactiveEnrollmentsByUser[$sid][] = $er;
+            }
         }
 
         // Busca filhos vinculados aos responsáveis listados
@@ -337,6 +343,31 @@ function buildUsersQueryUrl($overrides = []) {
                                         <span class="badge-courses-cnt" style="font-size:0.74rem; padding:2px 8px;"><?php echo htmlspecialchars($cName); ?></span>
                                     <?php endforeach; ?>
                                 </div>
+                            <?php elseif ($u['role'] === 'student'): ?>
+                                <?php $inact = $inactiveEnrollmentsByUser[(int)$u['id']] ?? []; ?>
+                                <?php if (!empty($inact)): ?>
+                                    <div style="display:flex; flex-direction:column; gap:3px; max-width:260px;">
+                                        <?php foreach (array_slice($inact, 0, 2) as $ie):
+                                            $st = $ie['status'];
+                                            $bg = '#f1f5f9'; $fg = '#475569'; $txt = $st;
+                                            if ($st === 'Cancelada') {
+                                                $bg = '#fee2e2'; $fg = '#b91c1c';
+                                                $reasonMap = ['cancelamento' => 'Cancelamento', 'transferencia' => 'Transferência', 'conclusao' => 'Conclusão'];
+                                                $txt = 'Cancelada' . (!empty($ie['end_reason']) && isset($reasonMap[$ie['end_reason']]) ? ' (' . $reasonMap[$ie['end_reason']] . ')' : '');
+                                            } elseif ($st === 'Pendente') {
+                                                $bg = '#fef3c7'; $fg = '#b45309'; $txt = 'Matrícula pendente';
+                                            } elseif ($st === 'Concluida') {
+                                                $bg = '#e0f2fe'; $fg = '#0369a1'; $txt = 'Concluída';
+                                            }
+                                        ?>
+                                            <span class="badge-courses-cnt" style="font-size:0.73rem; padding:2px 8px; background:<?php echo $bg; ?>; color:<?php echo $fg; ?>;" title="<?php echo !empty($ie['ended_at']) ? 'Em ' . date('d/m/Y', strtotime($ie['ended_at'])) : ''; ?>">
+                                                <?php echo htmlspecialchars($txt . ': ' . $ie['name']); ?>
+                                            </span>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php else: ?>
+                                    <span class="badge-courses-cnt" style="font-size:0.73rem; padding:2px 8px; background:#f1f5f9; color:#64748b;">Nunca matriculado</span>
+                                <?php endif; ?>
                             <?php else: ?>
                                 <span style="color:#cbd5e1;">-</span>
                             <?php endif; ?>
