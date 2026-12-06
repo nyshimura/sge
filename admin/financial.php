@@ -1806,7 +1806,17 @@ if ($isAjaxPost) {
     <div class="modal-content-custom" style="max-width:580px; max-height:90vh; overflow-y:auto; text-align:left;">
         <h3 style="margin-top:0;">Corrigir Repasse (Com Auditoria)</h3>
         <p id="editPayoutTeacherLabel" style="margin-bottom:10px; font-weight:600; color:#0f172a;"></p>
-        <div id="editPayoutReceiptSummary" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:0.82rem; color:#334155;"></div>
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:12px; margin-bottom:14px; font-size:0.82rem; color:#334155;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <strong style="color:#0f172a; text-transform:uppercase; font-size:0.75rem; letter-spacing:0.04em;"><i class="fas fa-receipt"></i> Extrato do Recibo (Item por Item)</strong>
+            </div>
+            <div id="editPayoutReceiptBaseRow" style="display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px dashed #cbd5e1;"></div>
+            <div id="editPayoutExistingAdjWrap" style="display:none; margin:8px 0;">
+                <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
+            </div>
+            <div id="editPayoutReceiptTotalRow" style="display:flex; justify-content:space-between; padding-top:6px; margin-top:4px; border-top:1px solid #cbd5e1; font-weight:700;"></div>
+        </div>
+        <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-sliders-h"></i> Alterar Dados do Pagamento ou Lançar Novo Ajuste</strong>
         <form method="POST" data-ajax-fin="1">
             <?php echo csrfField(); ?>
             <input type="hidden" name="action" value="edit_teacher_payout">
@@ -1859,10 +1869,6 @@ if ($isAjaxPost) {
                 <button type="submit" class="btn-modal-confirm">Salvar Correção</button>
             </div>
         </form>
-        <div id="editPayoutExistingAdjWrap" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid #e2e8f0;">
-            <strong style="display:block; font-size:0.82rem; color:#0f172a; margin-bottom:8px;"><i class="fas fa-list-ul"></i> Ajustes já lançados no Extrato deste Recibo (editar)</strong>
-            <div id="editPayoutExistingAdjList" style="display:flex; flex-direction:column; gap:8px;"></div>
-        </div>
     </div>
 </div>
 
@@ -2121,8 +2127,10 @@ if ($isAjaxPost) {
 
         document.getElementById('editPayoutId').value = id;
         document.getElementById('editPayoutTeacherLabel').textContent = `${name} · Recibo ${recCode}`;
-        document.getElementById('editPayoutReceiptSummary').innerHTML =
-            `<strong>Resumo do Recibo:</strong> Valor Base Inicial: <strong>R$ ${baseAmtStr}</strong> · Total Líquido Atual: <strong style="color:#15803d;">R$ ${editPayoutCurrentBase.toFixed(2).replace('.', ',')}</strong>`;
+        document.getElementById('editPayoutReceiptBaseRow').innerHTML =
+            `<span>Valor Base Inicial</span><strong>R$ ${baseAmtStr}</strong>`;
+        document.getElementById('editPayoutReceiptTotalRow').innerHTML =
+            `<span>Total Líquido Pago</span><strong style="color:#15803d;">R$ ${editPayoutCurrentBase.toFixed(2).replace('.', ',')}</strong>`;
         document.getElementById('editPayoutRefMonth').value = refMonth;
         document.getElementById('editPayoutPaidAt').value = paidAtVal;
         document.getElementById('editPayoutAdjType').value = 'keep_amount';

@@ -33,9 +33,9 @@ $stLogs = $pdo->prepare("SELECT old_amount, new_amount, reason FROM teacher_payo
 $stLogs->execute([$id]);
 $adjLogs = array_values(array_filter($stLogs->fetchAll(PDO::FETCH_ASSOC), fn($l) => abs((float)$l['new_amount'] - (float)$l['old_amount']) >= 0.01));
 
-$school = $pdo->query("SELECT name, logo FROM school_profile WHERE id = 1")->fetch(PDO::FETCH_ASSOC);
+$school = $pdo->query("SELECT name, profilePicture FROM school_profile WHERE id = 1 LIMIT 1")->fetch(PDO::FETCH_ASSOC);
 $schoolName = $school['name'] ?? 'Centro Cultural Rebecca Nishimura';
-$schoolLogo = !empty($school['logo']) ? $school['logo'] : '../assets/img/pwa-student-192.png';
+$schoolLogo = !empty($school['profilePicture']) ? $school['profilePicture'] : '../assets/img/pwa-student-192.png';
 $teacherName = trim($payout['firstName'] . ' ' . $payout['lastName']);
 $methodLabel = strtolower($payout['payment_method']) === 'dinheiro' ? 'Dinheiro (Espécie)' : 'Pix';
 ?>
