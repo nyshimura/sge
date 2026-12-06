@@ -386,6 +386,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 $msgContent = "Item do extrato corrigido com auditoria e total recalculado.";
             }
         }
+    } elseif ($postAction === 'delete_payout_audit_item') {
+        $activeTab = 'repasses';
+        $logId = (int)($_POST['audit_log_id'] ?? 0);
+        $pId = (int)($_POST['audit_payout_id'] ?? 0);
+        $itemAuditWhy = trim($_POST['audit_item_audit_reason'] ?? '');
+
+        if ($logId <= 0 || $pId <= 0 || $itemAuditWhy === '') {
+            $msgType = "danger";
+            $msgContent = "Informe o motivo da remoção do item para auditoria.";
+        } else {
+            $allLogs = $pdo->prepare("SELECT * FROM teacher_payout_audit_logs WHERE payout_id = ? ORDER BY id ASC");
+            $allLogs->execute([$pId]);
+            $rows = $allLogs->fetchAll(PDO::FETCH_ASSOC);
+            if (!empty($rows)) {
+                $running = (float)$rows[0]['old_amount'];
+                $updLog = $pdo->prepare("UPDATE teacher_payout_audit_logs SET old_amount = ?, new_amount = ?, edited_by = ?, edited_at = NOW() WHERE id = ?");
+                $delLog = $pdo->prepare("DELETE FROM teacher_payout_audit_logs WHERE id = ? AND payout_id = ?");
+                foreach ($rows as $r) {
+                    if ((int)$r['id'] === $logId) {
+                        $delLog->execute([$logId, $pId]);
+                        continue;
+                    }
+                    $curDiff = (float)$r['new_amount'] - (float)$r['old_amount'];
+                    $newRun = max(0.01, $running + $curDiff);
+                    $updLog->execute([$running, $newRun, $currentUserId, (int)$r['id']]);
+                    $running = $newRun;
+                }
+                $pdo->prepare("UPDATE teacher_payouts SET paid_amount = ?, updated_by = ?, updated_at = NOW(), edit_reason = ? WHERE id = ?")
+                    ->execute([$running, $currentUserId, $itemAuditWhy, $pId]);
+                $msgType = "success";
+                $msgContent = "Item removido do extrato com auditoria e total recalculado.";
+            }
+        }
     }
 }
 
@@ -794,7 +827,7 @@ $renderRepassesContent = function () use ($pdo, $periodLabel, $period, $year, $s
                                         data-base-amt="<?php echo number_format($baseVal, 2, ',', ''); ?>"
                                         data-paid-at="<?php echo date('Y-m-d\TH:i', strtotime($phRow['paid_at'])); ?>"
                                         data-receipt-code="<?php echo htmlspecialchars($phRow['receipt_code'] ?: ('#' . $phRow['id']), ENT_QUOTES); ?>"
-                                        onclick="openEditPayoutModal(this, <?php echo (int)$phRow['id']; ?>, '<?php echo htmlspecialchars(trim($phRow['firstName'] . ' ' . $phRow['lastName']), ENT_QUOTES); ?>', '<?php echo htmlspecialchars($phRow['reference_month'], ENT_QUOTES); ?>', '<?php echo number_format((float)$phRow['paid_amount'], 2, ',', ''); ?>', '<?php echo htmlspecialchars($phRow['payment_method'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['pix_key_used'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['notes'] ?? ''), ENT_QUOTES); ?>')">
+                                        onclick="openEditPayoutModal(this, <?php echo (int)$phRow['id']; ?>, '<?php echo htmlspecialchars(str_replace(["\r", "\n"], ' ', trim($phRow['firstName'] . ' ' . $phRow['lastName'])), ENT_QUOTES); ?>', '<?php echo htmlspecialchars($phRow['reference_month'], ENT_QUOTES); ?>', '<?php echo number_format((float)$phRow['paid_amount'], 2, ',', ''); ?>', '<?php echo htmlspecialchars($phRow['payment_method'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars(str_replace(["\r", "\n"], ' ', (string)($phRow['pix_key_used'] ?? '')), ENT_QUOTES); ?>', '<?php echo htmlspecialchars(str_replace(["\r", "\n"], ' ', (string)($phRow['notes'] ?? '')), ENT_QUOTES); ?>')">
                                         <i class="fas fa-edit"></i>
                                     </button>
                                     <a href="teacher_payout_receipt.php?id=<?php echo (int)$phRow['id']; ?>" target="_blank" class="badge-course" style="text-decoration:none;">
@@ -2147,12 +2180,12 @@ if ($isAjaxPost) {
         let logs = [];
         try { logs = JSON.parse(btn.getAttribute('data-adj-logs') || '[]'); } catch (e) {}
         if (logs.length > 0) {
-            const csrfVal = document.querySelector('#bulkForm input[name="csrf_token"]')?.value || '';
+            const csrfVal = document.querySelector('#editPayoutModal input[name="csrf_token"]')?.value || document.querySelector('input[name="csrf_token"]')?.value || '';
             adjList.innerHTML = logs.map(l => {
                 const safeReason = String(l.reason || '').replace(/"/g, '&quot;');
                 const amtStr = Number(l.amount).toFixed(2).replace('.', ',');
                 return `
-                    <form method="POST" data-ajax-fin="1" style="display:flex; flex-direction:column; gap:6px; background:#f8fafc; padding:8px; border-radius:8px; border:1px solid #e2e8f0;">
+                    <form method="POST" data-ajax-fin="1" style="display:flex; flex-direction:column; gap:6px; background:#fff; padding:8px; border-radius:8px; border:1px solid #cbd5e1;">
                         <input type="hidden" name="csrf_token" value="${csrfVal}">
                         <input type="hidden" name="action" value="edit_payout_audit_item">
                         <input type="hidden" name="audit_log_id" value="${l.id}">
@@ -2166,9 +2199,12 @@ if ($isAjaxPost) {
                             <input type="text" name="audit_item_reason" value="${safeReason}" required class="fin-input" style="padding:5px 6px; font-size:0.78rem;" placeholder="Descrição no recibo">
                         </div>
                         <div style="display:flex; gap:6px; align-items:center;">
-                            <input type="text" name="audit_item_audit_reason" required class="fin-input" style="padding:5px 8px; font-size:0.78rem; flex:1;" placeholder="Motivo desta correção * (auditoria)">
-                            <button type="submit" style="background:#2563eb; color:#fff; border:none; padding:6px 10px; border-radius:6px; font-size:0.76rem; font-weight:600; cursor:pointer; white-space:nowrap;">
-                                <i class="fas fa-save"></i> Corrigir Item
+                            <input type="text" name="audit_item_audit_reason" required class="fin-input" style="padding:5px 8px; font-size:0.78rem; flex:1;" placeholder="Motivo desta correção/remoção * (auditoria)">
+                            <button type="submit" onclick="this.form.querySelector('input[name=action]').value='edit_payout_audit_item';" style="background:#2563eb; color:#fff; border:none; padding:6px 10px; border-radius:6px; font-size:0.76rem; font-weight:600; cursor:pointer; white-space:nowrap;">
+                                <i class="fas fa-save"></i> Corrigir
+                            </button>
+                            <button type="submit" onclick="if(!confirm('Remover este item do extrato do recibo?')) return false; this.form.querySelector('input[name=action]').value='delete_payout_audit_item';" style="background:#ef4444; color:#fff; border:none; padding:6px 8px; border-radius:6px; font-size:0.76rem; font-weight:600; cursor:pointer; white-space:nowrap;" title="Remover item">
+                                <i class="fas fa-trash-alt"></i>
                             </button>
                         </div>
                     </form>
