@@ -65,23 +65,40 @@ if (!$template) die("Modelo de carteirinha nao encontrado.");
 
 // 4. PREPARO DAS IMAGENS TEMPORÁRIAS (Fundo e Foto de Perfil)
 function base64ToTempFile($base64String, $prefix = 'img_') {
-    if (empty($base64String)) return null;
-    $parts = explode(';', $base64String);
-    if (count($parts) < 2) return null;
-    list($type, $data) = $parts;
-    
-    $partsData = explode(',', $data);
-    if (count($partsData) < 2) return null;
-    $data = $partsData[1];
-    
-    $data = base64_decode($data);
-    
-    $ext = 'png';
-    if (strpos($type, 'jpeg') !== false || strpos($type, 'jpg') !== false) $ext = 'jpg';
-    
-    $tmpFile = sys_get_temp_dir() . '/' . $prefix . uniqid() . '.' . $ext;
-    file_put_contents($tmpFile, $data);
-    return $tmpFile;
+    if (empty($base64String) || !is_string($base64String)) return null;
+    if (stripos($base64String, 'image/svg') !== false) return null;
+
+    $rawData = null;
+    if (strpos($base64String, 'data:image/') === 0 && strpos($base64String, ',') !== false) {
+        $commaPos = strpos($base64String, ',');
+        $rawData = base64_decode(substr($base64String, $commaPos + 1), true);
+    } elseif (file_exists($base64String)) {
+        $rawData = @file_get_contents($base64String);
+    }
+
+    if (empty($rawData)) return null;
+
+    // Normaliza qualquer formato raster (JPEG, PNG, WebP, GIF, PNG entrelaçado) para PNG 8-bit compatível com FPDF
+    if (function_exists('imagecreatefromstring')) {
+        $im = @imagecreatefromstring($rawData);
+        if (!$im) return null;
+        $w = imagesx($im);
+        $h = imagesy($im);
+        $out = imagecreatetruecolor($w, $h);
+        $white = imagecolorallocate($out, 255, 255, 255);
+        imagefilledrectangle($out, 0, 0, $w - 1, $h - 1, $white);
+        imagecopy($out, $im, 0, 0, 0, 0, $w, $h);
+        imageinterlace($out, false);
+        $tmpFile = sys_get_temp_dir() . '/' . $prefix . uniqid() . '.png';
+        imagepng($out, $tmpFile, 6);
+        imagedestroy($out);
+        imagedestroy($im);
+        return (@getimagesize($tmpFile)) ? $tmpFile : null;
+    }
+
+    $tmpFile = sys_get_temp_dir() . '/' . $prefix . uniqid() . '.png';
+    file_put_contents($tmpFile, $rawData);
+    return (@getimagesize($tmpFile)) ? $tmpFile : null;
 }
 
 $bgTemp = base64ToTempFile($template['background_image'], 'bg_');
@@ -90,37 +107,49 @@ $profileTemp = null;
 if (!empty($data['profilePicture'])) {
     $profileTemp = base64ToTempFile($data['profilePicture'], 'prof_');
 }
-// Fallback para Iniciais (ui-avatars) se não houver foto
+// Fallback para Iniciais (ui-avatars ou GD local) se não houver foto raster válida
 if (!$profileTemp) {
     $avatarUrl = "https://ui-avatars.com/api/?name=" . urlencode($data['firstName']) . "&background=random&size=140&color=fff&format=png";
     $avatarData = false;
     
-    // Usa cURL para evitar bloqueios de hospedagens em produção (allow_url_fopen off)
     if (function_exists('curl_init')) {
         $ch = curl_init();
         curl_setopt($ch, CURLOPT_URL, $avatarUrl);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 4);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         curl_setopt($ch, CURLOPT_USERAGENT, 'SGE-System');
         $avatarData = curl_exec($ch);
         curl_close($ch);
     }
     
-    // Fallback
     if (!$avatarData) {
-        $opts = [
-            'ssl' => [
-                'verify_peer' => false,
-                'verify_peer_name' => false
-            ]
-        ];
+        $opts = ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false], 'http' => ['timeout' => 4]];
         $ctx = stream_context_create($opts);
         $avatarData = @file_get_contents($avatarUrl, false, $ctx);
     }
 
-    if ($avatarData) {
+    if ($avatarData && function_exists('imagecreatefromstring')) {
+        $imAv = @imagecreatefromstring($avatarData);
+        if ($imAv) {
+            imageinterlace($imAv, false);
+            $profileTemp = sys_get_temp_dir() . '/prof_' . uniqid() . '.png';
+            imagepng($imAv, $profileTemp);
+            imagedestroy($imAv);
+        }
+    }
+
+    // Último fallback local em GD caso não haja internet ou ui-avatars falhe
+    if ((!$profileTemp || !@getimagesize($profileTemp)) && function_exists('imagecreatetruecolor')) {
+        $imLoc = imagecreatetruecolor(140, 140);
+        $bgC = imagecolorallocate($imLoc, 37, 99, 235);
+        $fgC = imagecolorallocate($imLoc, 255, 255, 255);
+        imagefilledrectangle($imLoc, 0, 0, 139, 139, $bgC);
+        $ini = strtoupper(substr(trim((string)($data['firstName'] ?? 'A')), 0, 1));
+        imagestring($imLoc, 5, 65, 62, $ini, $fgC);
         $profileTemp = sys_get_temp_dir() . '/prof_' . uniqid() . '.png';
-        file_put_contents($profileTemp, $avatarData);
+        imagepng($imLoc, $profileTemp);
+        imagedestroy($imLoc);
     }
 }
 
