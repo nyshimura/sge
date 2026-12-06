@@ -151,6 +151,16 @@ $netBalance = $totIn - $totExp - $totPayout;
 
 $cashSummary = sge_get_physical_cash_summary($pdo, $startDate, $endDate);
 
+// Resumo Patrimonial (para contabilidade)
+$patAssets = $pdo->query("SELECT * FROM patrimony_assets WHERE condition_status != 'Baixado'")->fetchAll(PDO::FETCH_ASSOC);
+$patAcqSum = 0.0; $patBookSum = 0.0; $patMonthDepSum = 0.0;
+foreach ($patAssets as $pa) {
+    $d = sge_calculate_asset_depreciation($pa, $endDate);
+    $patAcqSum += (float)$pa['acquisition_value'];
+    $patBookSum += $d['current_book_value'];
+    $patMonthDepSum += $d['monthly_depreciation'];
+}
+
 // Último acesso do contador (exibido ao Admin)
 $lastAccountantAccess = null;
 if (!$isAccountant) {
@@ -297,6 +307,26 @@ if (!$isAccountant) {
             </table>
         </div>
     </div>
+
+    <?php if (!empty($patAssets)): ?>
+    <div class="ux-card" style="padding:18px; margin-bottom:18px;">
+        <h4 style="margin:0 0 10px 0;"><i class="fas fa-guitar" style="color:#2563eb;"></i> Patrimônio Imobilizado & Depreciação (<?php echo count($patAssets); ?> ativo(s))</h4>
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px; font-size:0.9rem;">
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px;">
+                <span style="display:block; font-size:0.76rem; color:#64748b;">Valor Total de Aquisição</span>
+                <strong>R$ <?php echo number_format($patAcqSum, 2, ',', '.'); ?></strong>
+            </div>
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px;">
+                <span style="display:block; font-size:0.76rem; color:#64748b;">Valor Contábil Líquido (até <?php echo date('m/Y', strtotime($endDate)); ?>)</span>
+                <strong style="color:#15803d;">R$ <?php echo number_format($patBookSum, 2, ',', '.'); ?></strong>
+            </div>
+            <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:10px 14px;">
+                <span style="display:block; font-size:0.76rem; color:#92400e;">Quota de Depreciação Mensal</span>
+                <strong style="color:#b45309;">R$ <?php echo number_format($patMonthDepSum, 2, ',', '.'); ?> / mês</strong>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
 </div>
 
 <style>

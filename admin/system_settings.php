@@ -14,7 +14,9 @@ checkRole(['admin', 'superadmin']);
 // Inclui a lógica de renovação anual e schema do calendário
 require_once '../includes/annual_renewal_logic.php';
 require_once '../includes/schema_upgrade.php';
+require_once '../includes/financial_helpers.php';
 ensureAcademicCalendarSchema($pdo);
+sge_ensure_financial_schema($pdo);
 
 $msg = '';
 $renewalResult = null; // Variável exclusiva para o Modal
@@ -60,6 +62,36 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             $msg = '<div class="alert alert-success">Calendário do Ano Letivo salvo! Os professores já seguirão estas datas no Planejamento.</div>';
         } catch (PDOException $e) {
             $msg = '<div class="alert alert-danger">Erro ao salvar calendário: ' . htmlspecialchars($e->getMessage()) . '</div>';
+        }
+    }
+
+    // B3. Gerenciar Categorias Financeiras
+    elseif (isset($_POST['fin_cat_action'])) {
+        $fcAct = $_POST['fin_cat_action'];
+        try {
+            if ($fcAct === 'add') {
+                $fcType = ($_POST['fin_cat_type'] ?? 'expense') === 'cash_inflow' ? 'cash_inflow' : 'expense';
+                $fcName = trim($_POST['fin_cat_name'] ?? '');
+                if ($fcName !== '') {
+                    $stFc = $pdo->prepare("INSERT IGNORE INTO financial_categories (type, name, active) VALUES (?, ?, 1)");
+                    $stFc->execute([$fcType, $fcName]);
+                    $msg = '<div class="alert alert-success">Categoria "' . htmlspecialchars($fcName) . '" adicionada!</div>';
+                }
+            } elseif ($fcAct === 'toggle') {
+                $fcId = (int)($_POST['fin_cat_id'] ?? 0);
+                if ($fcId > 0) {
+                    $pdo->prepare("UPDATE financial_categories SET active = IF(active = 1, 0, 1) WHERE id = ?")->execute([$fcId]);
+                    $msg = '<div class="alert alert-success">Status da categoria atualizado!</div>';
+                }
+            } elseif ($fcAct === 'delete') {
+                $fcId = (int)($_POST['fin_cat_id'] ?? 0);
+                if ($fcId > 0) {
+                    $pdo->prepare("DELETE FROM financial_categories WHERE id = ?")->execute([$fcId]);
+                    $msg = '<div class="alert alert-success">Categoria removida!</div>';
+                }
+            }
+        } catch (PDOException $e) {
+            $msg = '<div class="alert alert-danger">Erro ao gerenciar categoria: ' . htmlspecialchars($e->getMessage()) . '</div>';
         }
     }
 
@@ -536,6 +568,58 @@ function renderToolbar($targetId) {
                     </button>
                 </div>
             </div>
+
+            <?php $finCategories = $pdo->query("SELECT * FROM financial_categories ORDER BY type ASC, id ASC")->fetchAll(PDO::FETCH_ASSOC); ?>
+            <div class="section-block" style="border-left: 4px solid #0f766e; margin-top: 20px;">
+                <h4 class="section-title" style="color: #0f766e;">
+                    <i class="fas fa-tags"></i> Categorias Financeiras Personalizáveis
+                </h4>
+                <p style="color: #64748b; font-size: 0.88rem; margin-bottom: 14px;">
+                    Personalize as categorias que aparecem em <strong>Despesas / Contas</strong> e nas <strong>Entradas Extras de Caixa</strong> (Bilheteria, Assessoria, Pró-labore, etc.).
+                </p>
+
+                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin-bottom:16px;">
+                    <div>
+                        <label style="display:block; font-size:0.78rem; font-weight:600; color:#475569; margin-bottom:4px;">Tipo</label>
+                        <select id="newFinCatType" class="form-control" style="min-width:190px;">
+                            <option value="expense">Categoria de Despesa</option>
+                            <option value="cash_inflow">Categoria de Entrada Extra</option>
+                        </select>
+                    </div>
+                    <div style="flex:1; min-width:200px;">
+                        <label style="display:block; font-size:0.78rem; font-weight:600; color:#475569; margin-bottom:4px;">Nome da Categoria</label>
+                        <input type="text" id="newFinCatName" class="form-control" placeholder="Ex: Figurino / Oficina / Patrocínio">
+                    </div>
+                    <div>
+                        <button type="button" onclick="addFinancialCategory()" style="background:#0f766e; color:#fff; border:none; padding:10px 16px; border-radius:6px; font-weight:600; cursor:pointer;">
+                            <i class="fas fa-plus"></i> Adicionar Categoria
+                        </button>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:14px;">
+                    <?php foreach (['expense' => 'Despesas / Contas', 'cash_inflow' => 'Entradas Extras de Caixa'] as $tKey => $tLabel): ?>
+                        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px;">
+                            <strong style="display:block; margin-bottom:8px; color:#0f172a; font-size:0.88rem;"><?php echo $tLabel; ?></strong>
+                            <div style="display:flex; flex-direction:column; gap:6px;">
+                                <?php foreach ($finCategories as $fc): if ($fc['type'] !== $tKey) continue; ?>
+                                    <div style="display:flex; justify-content:space-between; align-items:center; background:#fff; border:1px solid #e2e8f0; padding:6px 10px; border-radius:6px; font-size:0.84rem;">
+                                        <span style="<?php echo $fc['active'] ? '' : 'text-decoration:line-through; color:#94a3b8;'; ?>"><?php echo htmlspecialchars($fc['name']); ?></span>
+                                        <div style="display:flex; gap:8px;">
+                                            <button type="button" onclick="submitFinCatAction('toggle', <?php echo (int)$fc['id']; ?>)" style="border:none; background:none; cursor:pointer; font-weight:700; font-size:0.78rem; color:<?php echo $fc['active'] ? '#16a34a' : '#64748b'; ?>;">
+                                                <?php echo $fc['active'] ? 'Ativa' : 'Inativa'; ?>
+                                            </button>
+                                            <button type="button" onclick="if(confirm('Remover esta categoria?')) submitFinCatAction('delete', <?php echo (int)$fc['id']; ?>)" style="border:none; background:none; cursor:pointer; color:#dc2626;" title="Remover">
+                                                <i class="fas fa-trash-alt"></i>
+                                            </button>
+                                        </div>
+                                    </div>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
         </div>
 
         <div id="tab-calendario" class="tab-content">
@@ -625,6 +709,12 @@ function renderToolbar($targetId) {
                 </div>
             </div>
         </div>
+    </form>
+    <form id="finCatActionForm" method="POST" style="display:none;">
+        <input type="hidden" name="fin_cat_action" id="finCatActionInput">
+        <input type="hidden" name="fin_cat_id" id="finCatIdInput">
+        <input type="hidden" name="fin_cat_type" id="finCatTypeInput">
+        <input type="hidden" name="fin_cat_name" id="finCatNameInput">
     </form>
 </div>
 
@@ -995,6 +1085,22 @@ function renderLogs(data, content) {
 function closeMigrationModal() {
     if (isUpdatingNow) return;
     document.getElementById('migrationModal').style.display = 'none';
+}
+
+function addFinancialCategory() {
+    const name = document.getElementById('newFinCatName').value.trim();
+    const type = document.getElementById('newFinCatType').value;
+    if (!name) { alert('Informe o nome da categoria.'); return; }
+    document.getElementById('finCatActionInput').value = 'add';
+    document.getElementById('finCatTypeInput').value = type;
+    document.getElementById('finCatNameInput').value = name;
+    document.getElementById('finCatActionForm').submit();
+}
+
+function submitFinCatAction(action, id) {
+    document.getElementById('finCatActionInput').value = action;
+    document.getElementById('finCatIdInput').value = id;
+    document.getElementById('finCatActionForm').submit();
 }
 </script>
 

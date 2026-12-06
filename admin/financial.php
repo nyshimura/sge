@@ -27,7 +27,7 @@ $statusFilter = isset($_GET['status']) ? $_GET['status'] : 'ALL';
 $methodFilter = isset($_GET['method']) ? $_GET['method'] : 'ALL';
 $scholarshipFilter = isset($_GET['scholarship']) ? $_GET['scholarship'] : 'ALL';
 $searchStudent = isset($_GET['q']) ? trim($_GET['q']) : '';
-$activeTab = isset($_GET['tab']) && in_array($_GET['tab'], ['recebiveis', 'despesas', 'caixa', 'repasses'], true) ? $_GET['tab'] : 'recebiveis';
+$activeTab = isset($_GET['tab']) && in_array($_GET['tab'], ['recebiveis', 'despesas', 'caixa', 'repasses', 'patrimonio'], true) ? $_GET['tab'] : 'recebiveis';
 
 // --- DEFINIÇÃO DO INTERVALO DE DATAS ---
 $startMonth = 1;
@@ -205,6 +205,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $pdo->prepare("DELETE FROM recurring_expenses WHERE id = ?")->execute([$rId]);
             $msgType = "success";
             $msgContent = "Despesa fixa removida (lançamentos já gerados foram mantidos).";
+        }
+    } elseif ($postAction === 'add_patrimony_asset') {
+        $activeTab = 'patrimonio';
+        $pCode = trim($_POST['pat_code'] ?? '');
+        $pName = trim($_POST['pat_name'] ?? '');
+        $pCat = trim($_POST['pat_category'] ?? 'Instrumentos Musicais');
+        $pSerial = trim($_POST['pat_serial'] ?? '');
+        $pLoc = trim($_POST['pat_location'] ?? '');
+        $pDate = !empty($_POST['pat_acq_date']) ? $_POST['pat_acq_date'] : date('Y-m-d');
+        $pVal = (float)str_replace(',', '.', str_replace('.', '', $_POST['pat_acq_value'] ?? '0'));
+        if ($pVal <= 0 && is_numeric($_POST['pat_acq_value'] ?? null)) $pVal = (float)$_POST['pat_acq_value'];
+        $pRes = (float)str_replace(',', '.', str_replace('.', '', $_POST['pat_res_value'] ?? '0'));
+        if ($pRes <= 0 && is_numeric($_POST['pat_res_value'] ?? null)) $pRes = (float)$_POST['pat_res_value'];
+        $pLife = max(1, (int)($_POST['pat_life_months'] ?? 60));
+        $pCond = in_array($_POST['pat_condition'] ?? '', ['Em uso', 'Em manutenção', 'Baixado'], true) ? $_POST['pat_condition'] : 'Em uso';
+        $pNotes = trim($_POST['pat_notes'] ?? '');
+
+        if ($pName === '' || $pVal <= 0) {
+            $msgType = "danger";
+            $msgContent = "Informe o nome do bem e o valor de aquisição.";
+        } else {
+            $stPat = $pdo->prepare("INSERT INTO patrimony_assets (patrimony_code, name, category, serial_number, location, acquisition_date, acquisition_value, residual_value, useful_life_months, condition_status, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $stPat->execute([$pCode ?: null, $pName, $pCat, $pSerial ?: null, $pLoc ?: null, $pDate, $pVal, min($pVal, max(0, $pRes)), $pLife, $pCond, $pNotes ?: null, $currentUserId]);
+            $msgType = "success";
+            $msgContent = "Bem \"" . htmlspecialchars($pName) . "\" adicionado ao patrimônio.";
+        }
+    } elseif ($postAction === 'update_patrimony_status') {
+        $activeTab = 'patrimonio';
+        $pId = (int)($_POST['pat_id'] ?? 0);
+        $pCond = in_array($_POST['pat_new_status'] ?? '', ['Em uso', 'Em manutenção', 'Baixado'], true) ? $_POST['pat_new_status'] : 'Em uso';
+        if ($pId > 0) {
+            $pdo->prepare("UPDATE patrimony_assets SET condition_status = ? WHERE id = ?")->execute([$pCond, $pId]);
+            $msgType = "success";
+            $msgContent = "Situação do bem atualizada para $pCond.";
+        }
+    } elseif ($postAction === 'delete_patrimony_asset') {
+        $activeTab = 'patrimonio';
+        $pId = (int)($_POST['pat_id'] ?? 0);
+        if ($pId > 0) {
+            $pdo->prepare("DELETE FROM patrimony_assets WHERE id = ?")->execute([$pId]);
+            $msgType = "success";
+            $msgContent = "Bem removido do inventário.";
         }
     } elseif ($postAction === 'pay_teacher_payout') {
         $activeTab = 'repasses';
@@ -647,6 +689,20 @@ $stMovList = $pdo->prepare("
 $stMovList->execute([':s' => $rangeStartDate, ':e' => $rangeEndDate]);
 $cashMovements = $stMovList->fetchAll(PDO::FETCH_ASSOC);
 
+// 5b. PATRIMÔNIO & DEPRECIAÇÃO
+$patrimonyAssets = $pdo->query("SELECT * FROM patrimony_assets ORDER BY FIELD(condition_status, 'Em uso', 'Em manutenção', 'Baixado'), acquisition_date DESC, id DESC")->fetchAll(PDO::FETCH_ASSOC);
+$patTotalAcq = 0.0; $patTotalAccDep = 0.0; $patTotalBook = 0.0; $patMonthlyDep = 0.0;
+foreach ($patrimonyAssets as &$pa) {
+    $pa['dep'] = sge_calculate_asset_depreciation($pa);
+    if ($pa['condition_status'] !== 'Baixado') {
+        $patTotalAcq += (float)$pa['acquisition_value'];
+        $patTotalAccDep += $pa['dep']['accumulated_depreciation'];
+        $patTotalBook += $pa['dep']['current_book_value'];
+        $patMonthlyDep += $pa['dep']['monthly_depreciation'];
+    }
+}
+unset($pa);
+
 // 6. TOTAIS GERAIS, BOLSAS E QUEBRA POR MEIO DE PAGAMENTO
 $totalExpected = 0.0; $totalPaid = 0.0; $totalLate = 0.0;
 $totalDiscountImpact = 0.0; $scholarshipStudents = [];
@@ -893,6 +949,7 @@ $dataCourses = array_values($chartCourses);
             <button type="button" class="tab-btn <?php echo $activeTab === 'despesas' ? 'active' : ''; ?>" onclick="openTab(event, 'despesas')"><i class="fas fa-receipt"></i> Despesas / Contas</button>
             <button type="button" class="tab-btn <?php echo $activeTab === 'caixa' ? 'active' : ''; ?>" onclick="openTab(event, 'caixa')"><i class="fas fa-cash-register"></i> Fluxo de Caixa & Dinheiro Vivo</button>
             <button type="button" class="tab-btn <?php echo $activeTab === 'repasses' ? 'active' : ''; ?>" onclick="openTab(event, 'repasses')"><i class="fas fa-chalkboard-teacher"></i> Repasses (Comissões)</button>
+            <button type="button" class="tab-btn <?php echo $activeTab === 'patrimonio' ? 'active' : ''; ?>" onclick="openTab(event, 'patrimonio')"><i class="fas fa-guitar"></i> Patrimônio & Depreciação</button>
         </div>
 
         <!-- ABA 1: MENSALIDADES -->
@@ -919,7 +976,7 @@ $dataCourses = array_values($chartCourses);
                     <div>
                         <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
                         <select name="exp_category" class="fin-input">
-                            <?php foreach (sge_get_expense_categories() as $catKey => $catLabel): ?>
+                            <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
                                 <option value="<?php echo htmlspecialchars($catKey); ?>"><?php echo htmlspecialchars($catLabel); ?></option>
                             <?php endforeach; ?>
                         </select>
@@ -974,7 +1031,7 @@ $dataCourses = array_values($chartCourses);
                     <div>
                         <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
                         <select name="rec_category" class="fin-input">
-                            <?php foreach (sge_get_expense_categories() as $catKey => $catLabel): ?>
+                            <?php foreach (sge_get_expense_categories($pdo) as $catKey => $catLabel): ?>
                                 <option value="<?php echo htmlspecialchars($catKey); ?>" <?php echo $catKey === 'Pró-labore' ? 'selected' : ''; ?>><?php echo htmlspecialchars($catLabel); ?></option>
                             <?php endforeach; ?>
                         </select>
@@ -1120,11 +1177,9 @@ $dataCourses = array_values($chartCourses);
                     <div>
                         <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
                         <select name="mov_category" class="fin-input">
-                            <option value="Transferência / Depósito">Transferência / Depósito</option>
-                            <option value="Bilheteria de Evento">Bilheteria de Evento</option>
-                            <option value="Assessoria Acadêmica">Assessoria Acadêmica</option>
-                            <option value="Troco / Reforço">Troco / Reforço</option>
-                            <option value="Outros">Outros</option>
+                            <?php foreach (sge_get_cash_inflow_categories($pdo) as $inKey => $inLabel): ?>
+                                <option value="<?php echo htmlspecialchars($inKey); ?>"><?php echo htmlspecialchars($inLabel); ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                     <div id="originBoxWrap">
@@ -1196,6 +1251,169 @@ $dataCourses = array_values($chartCourses);
         <!-- ABA 4: REPASSES (COMISSÕES + PAGAMENTOS PIX/DINHEIRO) -->
         <div id="repasses" class="tab-content <?php echo $activeTab === 'repasses' ? 'active' : ''; ?>">
             <?php $renderRepassesContent(); ?>
+        </div>
+
+        <!-- ABA 5: PATRIMÔNIO & DEPRECIAÇÃO -->
+        <div id="patrimonio" class="tab-content <?php echo $activeTab === 'patrimonio' ? 'active' : ''; ?>">
+            <div class="kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom:16px;">
+                <div class="kpi-card-fin blue">
+                    <label>Valor de Aquisição (Ativos)</label>
+                    <h3>R$ <?php echo number_format($patTotalAcq, 2, ',', '.'); ?></h3>
+                    <small><?php echo count($patrimonyAssets); ?> bem(ns) cadastrado(s)</small>
+                </div>
+                <div class="kpi-card-fin orange">
+                    <label>Depreciação Acumulada</label>
+                    <h3 style="color:#b45309;">R$ <?php echo number_format($patTotalAccDep, 2, ',', '.'); ?></h3>
+                    <small>Desgaste contábil acumulado</small>
+                </div>
+                <div class="kpi-card-fin green">
+                    <label>Valor Contábil Atual</label>
+                    <h3 style="color:#15803d;">R$ <?php echo number_format($patTotalBook, 2, ',', '.'); ?></h3>
+                    <small>Patrimônio líquido dos bens</small>
+                </div>
+                <div class="kpi-card-fin red">
+                    <label>Depreciação Mensal</label>
+                    <h3>R$ <?php echo number_format($patMonthlyDep, 2, ',', '.'); ?></h3>
+                    <small>Método linear (padrão CPC 27 / RFB)</small>
+                </div>
+            </div>
+
+            <div class="ux-card" style="padding:18px; margin-bottom:16px; border-left:4px solid #2563eb;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                    <div>
+                        <h4 style="margin:0; color:#0f172a;"><i class="fas fa-plus-circle" style="color:#2563eb;"></i> Cadastrar Bem / Equipamento no Patrimônio</h4>
+                        <small style="color:#64748b;">A depreciação é calculada automaticamente: <code>(Valor Compra − Valor Residual) ÷ Vida Útil (meses)</code>.</small>
+                    </div>
+                </div>
+                <form method="POST" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap:10px; align-items:end;">
+                    <?php echo csrfField(); ?>
+                    <input type="hidden" name="action" value="add_patrimony_asset">
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Tombo / Código</label>
+                        <input type="text" name="pat_code" placeholder="Ex: CCRN-001" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Equipamento / Bem *</label>
+                        <input type="text" name="pat_name" required placeholder="Ex: Caixa JBL / Violão" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Categoria</label>
+                        <select name="pat_category" class="fin-input" onchange="suggestAssetUsefulLife(this.value)">
+                            <option value="Instrumentos Musicais">Instrumentos Musicais (10 anos)</option>
+                            <option value="Áudio & Som">Áudio & Caixas de Som (10 anos)</option>
+                            <option value="Microfones & Cabos">Microfones & Acessórios (5 anos)</option>
+                            <option value="Informática / Eletrônicos">Informática / Eletrônicos (5 anos)</option>
+                            <option value="Móveis & Estrutura">Móveis & Estrutura (10 anos)</option>
+                            <option value="Figurino & Cenário">Figurino & Cenário (5 anos)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Data Aquisição *</label>
+                        <input type="date" name="pat_acq_date" value="<?php echo date('Y-m-d'); ?>" required class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Compra (R$) *</label>
+                        <input type="text" name="pat_acq_value" required placeholder="0,00" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Valor Residual (R$)</label>
+                        <input type="text" name="pat_res_value" value="0,00" class="fin-input" title="Valor estimado ao final da vida útil">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Vida Útil (meses)</label>
+                        <input type="number" name="pat_life_months" id="patLifeMonthsInput" min="1" max="600" value="120" required class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Localização / Sala</label>
+                        <input type="text" name="pat_location" placeholder="Ex: Sala 1 / Auditório" class="fin-input">
+                    </div>
+                    <div>
+                        <label style="font-size:0.78rem; font-weight:600; color:#475569;">Nº Série (opcional)</label>
+                        <input type="text" name="pat_serial" placeholder="S/N" class="fin-input">
+                    </div>
+                    <div>
+                        <button type="submit" class="btn-bulk" style="width:100%; background:#2563eb; color:#fff; border:none; padding:10px 14px; border-radius:8px; font-weight:600; cursor:pointer;">
+                            <i class="fas fa-save"></i> Cadastrar Bem
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="ux-card" style="padding:0; overflow:hidden;">
+                <div class="table-responsive">
+                    <table class="fin-table">
+                        <thead>
+                            <tr>
+                                <th>Tombo / Bem</th>
+                                <th>Categoria / Local</th>
+                                <th>Aquisição</th>
+                                <th>Depreciação / Mês</th>
+                                <th>Acumulada (% Vida)</th>
+                                <th>Valor Atual</th>
+                                <th>Estado</th>
+                                <th width="90">Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php if (!empty($patrimonyAssets)): ?>
+                                <?php foreach ($patrimonyAssets as $pa): $d = $pa['dep']; ?>
+                                    <tr>
+                                        <td>
+                                            <?php if (!empty($pa['patrimony_code'])): ?>
+                                                <span class="badge-course" style="font-family:monospace;"><?php echo htmlspecialchars($pa['patrimony_code']); ?></span>
+                                            <?php endif; ?>
+                                            <strong><?php echo htmlspecialchars($pa['name']); ?></strong>
+                                            <?php if (!empty($pa['serial_number'])): ?>
+                                                <div style="font-size:0.74rem; color:#64748b;">S/N: <?php echo htmlspecialchars($pa['serial_number']); ?></div>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
+                                            <span class="badge-course"><?php echo htmlspecialchars($pa['category']); ?></span>
+                                            <?php if (!empty($pa['location'])): ?>
+                                                <div style="font-size:0.75rem; color:#64748b; margin-top:2px;"><i class="fas fa-map-marker-alt"></i> <?php echo htmlspecialchars($pa['location']); ?></div>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
+                                            <strong>R$ <?php echo number_format((float)$pa['acquisition_value'], 2, ',', '.'); ?></strong>
+                                            <div style="font-size:0.75rem; color:#64748b;"><?php echo date('d/m/Y', strtotime($pa['acquisition_date'])); ?> · <?php echo (int)$pa['useful_life_months']; ?>m</div>
+                                        </td>
+                                        <td style="color:#b45309; font-weight:600;">R$ <?php echo number_format($d['monthly_depreciation'], 2, ',', '.'); ?></td>
+                                        <td>
+                                            <div>R$ <?php echo number_format($d['accumulated_depreciation'], 2, ',', '.'); ?> <small>(<?php echo number_format($d['depreciated_pct'], 0); ?>%)</small></div>
+                                            <div style="height:5px; width:100px; background:#e2e8f0; border-radius:999px; overflow:hidden; margin-top:4px;">
+                                                <div style="height:100%; width:<?php echo min(100, round($d['depreciated_pct'])); ?>%; background:#f59e0b;"></div>
+                                            </div>
+                                        </td>
+                                        <td style="color:#15803d; font-weight:700;">R$ <?php echo number_format($d['current_book_value'], 2, ',', '.'); ?></td>
+                                        <td>
+                                            <form method="POST" style="display:inline;">
+                                                <?php echo csrfField(); ?>
+                                                <input type="hidden" name="action" value="update_patrimony_status">
+                                                <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
+                                                <select name="pat_new_status" onchange="this.form.submit()" class="fin-input" style="padding:4px 6px; font-size:0.78rem;">
+                                                    <option value="Em uso" <?php echo $pa['condition_status'] === 'Em uso' ? 'selected' : ''; ?>>Em uso</option>
+                                                    <option value="Em manutenção" <?php echo $pa['condition_status'] === 'Em manutenção' ? 'selected' : ''; ?>>Em manutenção</option>
+                                                    <option value="Baixado" <?php echo $pa['condition_status'] === 'Baixado' ? 'selected' : ''; ?>>Baixado</option>
+                                                </select>
+                                            </form>
+                                        </td>
+                                        <td>
+                                            <form method="POST" style="display:inline;" onsubmit="return confirm('Excluir este bem do patrimônio?');">
+                                                <?php echo csrfField(); ?>
+                                                <input type="hidden" name="action" value="delete_patrimony_asset">
+                                                <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
+                                                <button type="submit" class="btn-icon" style="color:#dc2626;" title="Excluir"><i class="fas fa-trash-alt"></i></button>
+                                            </form>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php else: ?>
+                                <tr><td colspan="8" style="text-align:center; padding:30px; color:#999;">Nenhum equipamento ou bem cadastrado no patrimônio ainda.</td></tr>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
     </div>
 </div>
@@ -1338,12 +1556,26 @@ $dataCourses = array_values($chartCourses);
 
     document.addEventListener("DOMContentLoaded", function() {
         var active = "<?php echo htmlspecialchars($activeTab); ?>";
-        var tabs = ['recebiveis', 'despesas', 'caixa', 'repasses'];
+        var tabs = ['recebiveis', 'despesas', 'caixa', 'repasses', 'patrimonio'];
         tabs.forEach(function(t) {
             var el = document.getElementById(t);
             if (el) el.style.display = (t === active) ? 'block' : 'none';
         });
     });
+
+    function suggestAssetUsefulLife(cat) {
+        const inp = document.getElementById('patLifeMonthsInput');
+        if (!inp) return;
+        const map = {
+            'Instrumentos Musicais': 120,
+            'Áudio & Som': 120,
+            'Móveis & Estrutura': 120,
+            'Microfones & Cabos': 60,
+            'Informática / Eletrônicos': 60,
+            'Figurino & Cenário': 60
+        };
+        inp.value = map[cat] || 60;
+    }
 
     function bindRecebiveisCheckboxes() {
         const selectAll = document.getElementById('selectAll');

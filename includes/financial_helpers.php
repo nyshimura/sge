@@ -247,10 +247,12 @@ if (!function_exists('sge_ensure_financial_schema')) {
         try {
             $hasClosing = $pdo->query("SHOW TABLES LIKE 'closing_access_logs'")->rowCount() > 0;
             $hasRecurring = $pdo->query("SHOW TABLES LIKE 'recurring_expenses'")->rowCount() > 0;
+            $hasCats = $pdo->query("SHOW TABLES LIKE 'financial_categories'")->rowCount() > 0;
+            $hasPatrimony = $pdo->query("SHOW TABLES LIKE 'patrimony_assets'")->rowCount() > 0;
             $hasSettledBy = $pdo->query("SHOW COLUMNS FROM `payments` LIKE 'settled_by'")->rowCount() > 0;
             $hasPixKey = $pdo->query("SHOW COLUMNS FROM `users` LIKE 'pix_key'")->rowCount() > 0;
             $hasCashCat = $pdo->query("SHOW COLUMNS FROM `cash_movements` LIKE 'category'")->rowCount() > 0;
-            if ($hasClosing && $hasRecurring && $hasSettledBy && $hasPixKey && $hasCashCat) {
+            if ($hasClosing && $hasRecurring && $hasCats && $hasPatrimony && $hasSettledBy && $hasPixKey && $hasCashCat) {
                 return;
             }
         } catch (Exception $e) {
@@ -330,11 +332,62 @@ if (!function_exists('sge_ensure_financial_schema')) {
                 `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (`id`),
                 KEY `idx_rec_active` (`active`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `financial_categories` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `type` ENUM('expense','cash_inflow') NOT NULL DEFAULT 'expense',
+                `name` VARCHAR(100) NOT NULL,
+                `active` TINYINT(1) NOT NULL DEFAULT 1,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                UNIQUE KEY `uniq_type_name` (`type`, `name`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `patrimony_assets` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `patrimony_code` VARCHAR(50) NULL,
+                `name` VARCHAR(255) NOT NULL,
+                `category` VARCHAR(100) NOT NULL DEFAULT 'Instrumentos Musicais',
+                `serial_number` VARCHAR(100) NULL,
+                `location` VARCHAR(120) NULL,
+                `acquisition_date` DATE NOT NULL,
+                `acquisition_value` DECIMAL(10,2) NOT NULL,
+                `residual_value` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+                `useful_life_months` INT(11) NOT NULL DEFAULT 60,
+                `condition_status` ENUM('Em uso','Em manutenção','Baixado') NOT NULL DEFAULT 'Em uso',
+                `notes` TEXT NULL,
+                `created_by` INT(11) NULL,
+                `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_patrimony_status` (`condition_status`),
+                KEY `idx_patrimony_cat` (`category`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         ];
         foreach ($ddls as $sql) {
             try { $pdo->exec($sql); } catch (Exception $e) {}
         }
+
+        // Semeia categorias padrão se tabela estiver vazia
+        try {
+            $cntCat = (int)$pdo->query("SELECT COUNT(*) FROM `financial_categories`")->fetchColumn();
+            if ($cntCat === 0) {
+                $pdo->exec("INSERT IGNORE INTO `financial_categories` (`type`, `name`, `active`) VALUES
+                    ('expense', 'Pró-labore', 1),
+                    ('expense', 'Assessoria Acadêmica', 1),
+                    ('expense', 'Eventos / Bilheteria', 1),
+                    ('expense', 'Imposto Funcultura', 1),
+                    ('expense', 'Insumos / Materiais', 1),
+                    ('expense', 'Aluguel / Condomínio', 1),
+                    ('expense', 'Água / Luz / Internet', 1),
+                    ('expense', 'Manutenção', 1),
+                    ('expense', 'Impostos / Taxas Gerais', 1),
+                    ('expense', 'Outros', 1),
+                    ('cash_inflow', 'Bilheteria de Evento', 1),
+                    ('cash_inflow', 'Assessoria Acadêmica', 1),
+                    ('cash_inflow', 'Troco / Reforço', 1),
+                    ('cash_inflow', 'Transferência / Depósito', 1),
+                    ('cash_inflow', 'Outros', 1)");
+            }
+        } catch (Exception $e) {}
 
         $cols = [
             ['payments', 'settled_by', "ALTER TABLE `payments` ADD COLUMN `settled_by` INT(11) NULL AFTER `method`"],
@@ -355,20 +408,88 @@ if (!function_exists('sge_ensure_financial_schema')) {
     }
 }
 
-if (!function_exists('sge_get_expense_categories')) {
-    function sge_get_expense_categories(): array
+if (!function_exists('sge_get_financial_categories')) {
+    function sge_get_financial_categories(?PDO $pdo = null, string $type = 'expense'): array
     {
+        $defaults = ($type === 'cash_inflow')
+            ? ['Bilheteria de Evento', 'Assessoria Acadêmica', 'Troco / Reforço', 'Transferência / Depósito', 'Outros']
+            : ['Pró-labore', 'Assessoria Acadêmica', 'Eventos / Bilheteria', 'Imposto Funcultura', 'Insumos / Materiais', 'Aluguel / Condomínio', 'Água / Luz / Internet', 'Manutenção', 'Impostos / Taxas Gerais', 'Outros'];
+
+        if ($pdo instanceof PDO) {
+            try {
+                $st = $pdo->prepare("SELECT name FROM financial_categories WHERE type = ? AND active = 1 ORDER BY id ASC");
+                $st->execute([$type]);
+                $rows = $st->fetchAll(PDO::FETCH_COLUMN);
+                if (!empty($rows)) {
+                    $out = [];
+                    foreach ($rows as $r) $out[$r] = $r;
+                    return $out;
+                }
+            } catch (Exception $e) {}
+        }
+
+        $out = [];
+        foreach ($defaults as $d) $out[$d] = $d;
+        return $out;
+    }
+}
+
+if (!function_exists('sge_get_expense_categories')) {
+    function sge_get_expense_categories(?PDO $pdo = null): array
+    {
+        return sge_get_financial_categories($pdo, 'expense');
+    }
+}
+
+if (!function_exists('sge_get_cash_inflow_categories')) {
+    function sge_get_cash_inflow_categories(?PDO $pdo = null): array
+    {
+        return sge_get_financial_categories($pdo, 'cash_inflow');
+    }
+}
+
+if (!function_exists('sge_calculate_asset_depreciation')) {
+    /**
+     * Calcula depreciação linear (padrão contábil CPC 27 / Receita Federal):
+     * Depreciação Mensal = (Valor Aquisição - Valor Residual) / Vida Útil (meses)
+     */
+    function sge_calculate_asset_depreciation(array $asset, ?string $refDate = null): array
+    {
+        $acqVal = max(0.0, (float)($asset['acquisition_value'] ?? 0));
+        $resVal = max(0.0, min($acqVal, (float)($asset['residual_value'] ?? 0)));
+        $lifeMonths = max(1, (int)($asset['useful_life_months'] ?? 60));
+        $status = (string)($asset['condition_status'] ?? 'Em uso');
+
+        $depreciableBase = max(0.0, $acqVal - $resVal);
+        $monthlyDep = $depreciableBase / $lifeMonths;
+
+        $acqDateStr = $asset['acquisition_date'] ?? date('Y-m-d');
+        $refTs = $refDate ? strtotime($refDate) : time();
+        $acqTs = strtotime($acqDateStr);
+        $monthsElapsed = 0;
+
+        if ($acqTs !== false && $refTs !== false && $refTs >= $acqTs) {
+            $d1 = new DateTime(date('Y-m-d', $acqTs));
+            $d2 = new DateTime(date('Y-m-d', $refTs));
+            $diff = $d1->diff($d2);
+            $monthsElapsed = ($diff->y * 12) + $diff->m;
+        }
+
+        $effectiveMonths = min($lifeMonths, max(0, $monthsElapsed));
+        $accumulatedDep = min($depreciableBase, $monthlyDep * $effectiveMonths);
+        $bookValue = max($resVal, $acqVal - $accumulatedDep);
+        $depPct = $depreciableBase > 0 ? min(100.0, ($accumulatedDep / $depreciableBase) * 100.0) : 0.0;
+        $isFullyDep = ($effectiveMonths >= $lifeMonths) || ($depreciableBase > 0 && $accumulatedDep >= $depreciableBase - 0.01);
+
         return [
-            'Pró-labore'           => 'Pró-labore',
-            'Assessoria Acadêmica' => 'Assessoria Acadêmica',
-            'Eventos / Bilheteria' => 'Eventos / Bilheteria',
-            'Imposto Funcultura'   => 'Imposto Funcultura',
-            'Insumos'              => 'Insumos / Materiais',
-            'Aluguel'              => 'Aluguel / Condomínio',
-            'Utilidades'           => 'Água / Luz / Internet',
-            'Manutenção'           => 'Manutenção',
-            'Impostos'             => 'Impostos / Taxas Gerais',
-            'Outros'               => 'Outros',
+            'monthly_depreciation'     => ($status === 'Baixado' || $isFullyDep) ? 0.0 : $monthlyDep,
+            'nominal_monthly_dep'      => $monthlyDep,
+            'months_elapsed'           => $effectiveMonths,
+            'remaining_months'         => max(0, $lifeMonths - $effectiveMonths),
+            'accumulated_depreciation' => $accumulatedDep,
+            'current_book_value'       => ($status === 'Baixado') ? 0.0 : $bookValue,
+            'depreciated_pct'          => $depPct,
+            'is_fully_depreciated'     => $isFullyDep,
         ];
     }
 }
