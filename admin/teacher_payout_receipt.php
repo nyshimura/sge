@@ -15,10 +15,12 @@ if ($id <= 0) {
 
 $st = $pdo->prepare("
     SELECT tp.*, u.firstName, u.lastName, u.cpf AS teacher_cpf, u.email AS teacher_email,
-           pb.firstName AS paidByFirst, pb.lastName AS paidByLast
+           pb.firstName AS paidByFirst, pb.lastName AS paidByLast,
+           ub.firstName AS updatedByFirst, ub.lastName AS updatedByLast
     FROM teacher_payouts tp
     JOIN users u ON u.id = tp.teacher_id
     LEFT JOIN users pb ON pb.id = tp.paid_by
+    LEFT JOIN users ub ON ub.id = tp.updated_by
     WHERE tp.id = ?
 ");
 $st->execute([$id]);
@@ -83,6 +85,12 @@ $methodLabel = strtolower($payout['payment_method']) === 'dinheiro' ? 'Dinheiro 
             <div class="field"><span>Registrado por</span><strong><?php echo htmlspecialchars(trim(($payout['paidByFirst'] ?? '') . ' ' . ($payout['paidByLast'] ?? '')) ?: 'Administração'); ?></strong></div>
             <?php if (!empty($payout['notes'])): ?>
                 <div class="field" style="grid-column: span 2;"><span>Observações</span><strong><?php echo htmlspecialchars($payout['notes']); ?></strong></div>
+            <?php endif; ?>
+            <?php if (!empty($payout['updated_at'])): ?>
+                <div class="field" style="grid-column: span 2; background:#fffbeb; border:1px solid #fde68a; padding:8px 10px; border-radius:6px;">
+                    <span>Correção / Auditoria</span>
+                    <strong>Editado em <?php echo date('d/m/Y H:i', strtotime($payout['updated_at'])); ?> por <?php echo htmlspecialchars(trim(($payout['updatedByFirst'] ?? '') . ' ' . ($payout['updatedByLast'] ?? '')) ?: 'Admin'); ?> — Motivo: <?php echo htmlspecialchars($payout['edit_reason'] ?? ''); ?></strong>
+                </div>
             <?php endif; ?>
         </div>
 

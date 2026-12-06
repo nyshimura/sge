@@ -294,6 +294,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $msgType = "success";
             $msgContent = "Repasse registrado com sucesso via " . ($payMethod === 'dinheiro' ? 'Dinheiro' : 'Pix') . " (Recibo: $receiptCode).";
         }
+    } elseif ($postAction === 'edit_teacher_payout') {
+        $activeTab = 'repasses';
+        $pId = (int)($_POST['edit_payout_id'] ?? 0);
+        $newRefMonth = preg_match('/^\d{4}-\d{2}$/', $_POST['edit_payout_ref_month'] ?? '') ? $_POST['edit_payout_ref_month'] : $closingMonthParam;
+        $newAmt = (float)str_replace(',', '.', str_replace('.', '', $_POST['edit_payout_amount'] ?? '0'));
+        if ($newAmt <= 0 && is_numeric($_POST['edit_payout_amount'] ?? null)) $newAmt = (float)$_POST['edit_payout_amount'];
+        $newMethod = ($_POST['edit_payout_method'] ?? 'pix') === 'dinheiro' ? 'dinheiro' : 'pix';
+        $newPixKey = trim($_POST['edit_payout_pix_key'] ?? '');
+        $newNotes = trim($_POST['edit_payout_notes'] ?? '');
+        $reason = trim($_POST['edit_payout_reason'] ?? '');
+
+        if ($pId <= 0 || $newAmt <= 0 || $reason === '') {
+            $msgType = "danger";
+            $msgContent = "Informe um valor válido e o motivo da correção do repasse.";
+        } else {
+            $stOld = $pdo->prepare("SELECT * FROM teacher_payouts WHERE id = ? LIMIT 1");
+            $stOld->execute([$pId]);
+            $oldRow = $stOld->fetch(PDO::FETCH_ASSOC);
+            if (!$oldRow) {
+                $msgType = "danger";
+                $msgContent = "Repasse não encontrado.";
+            } else {
+                $pdo->prepare("INSERT INTO teacher_payout_audit_logs (payout_id, edited_by, old_amount, new_amount, old_method, new_method, old_reference_month, new_reference_month, reason, edited_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
+                    ->execute([$pId, $currentUserId, (float)$oldRow['paid_amount'], $newAmt, (string)$oldRow['payment_method'], $newMethod, (string)$oldRow['reference_month'], $newRefMonth, $reason]);
+
+                $pdo->prepare("UPDATE teacher_payouts SET reference_month = ?, paid_amount = ?, payment_method = ?, pix_key_used = ?, notes = ?, updated_by = ?, updated_at = NOW(), edit_reason = ? WHERE id = ?")
+                    ->execute([$newRefMonth, $newAmt, $newMethod, $newMethod === 'pix' ? ($newPixKey ?: null) : null, $newNotes, $currentUserId, $reason, $pId]);
+
+                $msgType = "success";
+                $msgContent = "Repasse corrigido com registro de auditoria.";
+            }
+        }
     }
 }
 
@@ -552,10 +584,11 @@ foreach ($commissions as $c) {
 }
 
 $stPayouts = $pdo->prepare("
-    SELECT tp.*, u.firstName, u.lastName, pb.firstName AS paidByFirst
+    SELECT tp.*, u.firstName, u.lastName, pb.firstName AS paidByFirst, ub.firstName AS updatedByFirst
     FROM teacher_payouts tp
     JOIN users u ON u.id = tp.teacher_id
     LEFT JOIN users pb ON pb.id = tp.paid_by
+    LEFT JOIN users ub ON ub.id = tp.updated_by
     WHERE DATE(tp.paid_at) BETWEEN :s AND :e
     ORDER BY tp.paid_at DESC
 ");
@@ -648,18 +681,34 @@ $renderRepassesContent = function () use ($periodLabel, $period, $year, $startMo
         <div class="table-responsive">
             <table class="fin-table">
                 <thead>
-                    <tr><th>Data</th><th>Profissional</th><th>Competência</th><th>Meio</th><th>Valor Pago</th><th>Recibo</th></tr>
+                    <tr><th>Data</th><th>Profissional</th><th>Competência</th><th>Meio</th><th>Valor Pago</th><th>Ações / Recibo</th></tr>
                 </thead>
                 <tbody>
                     <?php if (!empty($payoutHistory)): ?>
                         <?php foreach ($payoutHistory as $phRow): ?>
                             <tr>
-                                <td><?php echo date('d/m/Y H:i', strtotime($phRow['paid_at'])); ?></td>
+                                <td>
+                                    <?php echo date('d/m/Y H:i', strtotime($phRow['paid_at'])); ?>
+                                    <?php if (!empty($phRow['paidByFirst'])): ?>
+                                        <div style="font-size:0.72rem; color:#64748b;">por <?php echo htmlspecialchars($phRow['paidByFirst']); ?></div>
+                                    <?php endif; ?>
+                                </td>
                                 <td><strong><?php echo htmlspecialchars($phRow['firstName'] . ' ' . $phRow['lastName']); ?></strong></td>
                                 <td><?php echo htmlspecialchars($phRow['reference_month']); ?></td>
                                 <td><?php echo sge_render_payment_tag($phRow['payment_method'], 'Pago'); ?></td>
-                                <td><strong style="color:#15803d;">R$ <?php echo number_format((float)$phRow['paid_amount'], 2, ',', '.'); ?></strong></td>
                                 <td>
+                                    <strong style="color:#15803d;">R$ <?php echo number_format((float)$phRow['paid_amount'], 2, ',', '.'); ?></strong>
+                                    <?php if (!empty($phRow['updated_at'])): ?>
+                                        <div style="font-size:0.72rem; color:#b45309; margin-top:2px;" title="Motivo: <?php echo htmlspecialchars($phRow['edit_reason'] ?? ''); ?>">
+                                            <i class="fas fa-history"></i> Editado <?php echo date('d/m H:i', strtotime($phRow['updated_at'])); ?> por <?php echo htmlspecialchars($phRow['updatedByFirst'] ?? 'Admin'); ?>
+                                        </div>
+                                    <?php endif; ?>
+                                </td>
+                                <td style="white-space:nowrap;">
+                                    <button type="button" class="btn-icon" title="Corrigir repasse (com auditoria)" style="margin-right:4px; color:#2563eb;"
+                                        onclick="openEditPayoutModal(<?php echo (int)$phRow['id']; ?>, '<?php echo htmlspecialchars(trim($phRow['firstName'] . ' ' . $phRow['lastName']), ENT_QUOTES); ?>', '<?php echo htmlspecialchars($phRow['reference_month'], ENT_QUOTES); ?>', '<?php echo number_format((float)$phRow['paid_amount'], 2, ',', ''); ?>', '<?php echo htmlspecialchars($phRow['payment_method'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['pix_key_used'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($phRow['notes'] ?? ''), ENT_QUOTES); ?>')">
+                                        <i class="fas fa-edit"></i>
+                                    </button>
                                     <a href="teacher_payout_receipt.php?id=<?php echo (int)$phRow['id']; ?>" target="_blank" class="badge-course" style="text-decoration:none;">
                                         <i class="fas fa-print"></i> <?php echo htmlspecialchars($phRow['receipt_code'] ?: ('#' . $phRow['id'])); ?>
                                     </a>
@@ -1660,6 +1709,52 @@ if ($isAjaxPost) {
 
 <div id="finToast" style="display:none; position:fixed; top:20px; right:20px; z-index:10050; padding:12px 18px; border-radius:10px; font-weight:600; font-size:0.88rem; box-shadow:0 10px 25px rgba(15,23,42,0.18); max-width:380px;"></div>
 
+<!-- MODAL: CORRIGIR REPASSE PAGO (COM AUDITORIA) -->
+<div id="editPayoutModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content-custom" style="max-width:460px; text-align:left;">
+        <h3 style="margin-top:0;">Corrigir Repasse (Com Auditoria)</h3>
+        <p id="editPayoutTeacherLabel" style="margin-bottom:12px; font-weight:600; color:#0f172a;"></p>
+        <form method="POST" data-ajax-fin="1">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="action" value="edit_teacher_payout">
+            <input type="hidden" name="edit_payout_id" id="editPayoutId">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+                <div>
+                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Competência</label>
+                    <input type="month" name="edit_payout_ref_month" id="editPayoutRefMonth" required class="fin-input">
+                </div>
+                <div>
+                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Valor Corrigido (R$)</label>
+                    <input type="text" name="edit_payout_amount" id="editPayoutAmount" required class="fin-input">
+                </div>
+            </div>
+            <div style="margin-bottom:10px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Meio</label>
+                <select name="edit_payout_method" id="editPayoutMethod" class="fin-input" onchange="document.getElementById('editPayoutPixWrap').style.display = (this.value === 'pix') ? 'block' : 'none';">
+                    <option value="pix">Pix</option>
+                    <option value="dinheiro">Dinheiro (Caixa Físico)</option>
+                </select>
+            </div>
+            <div id="editPayoutPixWrap" style="margin-bottom:10px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Chave Pix</label>
+                <input type="text" name="edit_payout_pix_key" id="editPayoutPixKey" class="fin-input">
+            </div>
+            <div style="margin-bottom:10px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#334155; margin-bottom:4px;">Observação</label>
+                <input type="text" name="edit_payout_notes" id="editPayoutNotes" class="fin-input">
+            </div>
+            <div style="margin-bottom:16px;">
+                <label style="display:block; font-size:0.82rem; font-weight:600; color:#b45309; margin-bottom:4px;">Motivo da Correção * (fica gravado na auditoria)</label>
+                <input type="text" name="edit_payout_reason" id="editPayoutReason" required placeholder="Ex: Aluno novo incluído manualmente / ajuste de valor" class="fin-input">
+            </div>
+            <div class="modal-actions-custom">
+                <button type="button" class="btn-modal-cancel" onclick="document.getElementById('editPayoutModal').style.display='none'">Cancelar</button>
+                <button type="submit" class="btn-modal-confirm">Salvar Correção</button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <style>
 .fin-input { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.88rem; box-sizing: border-box; background: #fff; }
 .fin-table { width: 100%; border-collapse: collapse; }
@@ -1839,7 +1934,7 @@ if ($isAjaxPost) {
                 if (container) container.innerHTML = res.html;
                 if (res.tab === 'recebiveis') bindRecebiveisCheckboxes();
             }
-            ['confirmModal', 'payExpenseModal', 'payoutModal', 'editRecurringModal'].forEach(id => {
+            ['confirmModal', 'payExpenseModal', 'payoutModal', 'editRecurringModal', 'editPayoutModal'].forEach(id => {
                 const m = document.getElementById(id);
                 if (m) m.style.display = 'none';
             });
@@ -1858,6 +1953,19 @@ if ($isAjaxPost) {
             submitFinAjaxForm(form);
         }
     });
+
+    function openEditPayoutModal(id, name, refMonth, amt, method, pixKey, notes) {
+        document.getElementById('editPayoutId').value = id;
+        document.getElementById('editPayoutTeacherLabel').textContent = name;
+        document.getElementById('editPayoutRefMonth').value = refMonth;
+        document.getElementById('editPayoutAmount').value = amt;
+        document.getElementById('editPayoutMethod').value = method;
+        document.getElementById('editPayoutPixKey').value = pixKey || '';
+        document.getElementById('editPayoutNotes').value = notes || '';
+        document.getElementById('editPayoutReason').value = '';
+        document.getElementById('editPayoutPixWrap').style.display = (method === 'pix') ? 'block' : 'none';
+        document.getElementById('editPayoutModal').style.display = 'flex';
+    }
 
     function openEditRecurringModal(id, desc, cat, amt, day, method) {
         document.getElementById('editRecId').value = id;
@@ -2003,7 +2111,7 @@ if ($isAjaxPost) {
     }
 
     window.onclick = function(event) {
-        ['confirmModal', 'payExpenseModal', 'payoutModal', 'editRecurringModal'].forEach(id => {
+        ['confirmModal', 'payExpenseModal', 'payoutModal', 'editRecurringModal', 'editPayoutModal'].forEach(id => {
             let m = document.getElementById(id);
             if (event.target === m) m.style.display = 'none';
         });

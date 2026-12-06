@@ -249,6 +249,7 @@ if (!function_exists('sge_ensure_financial_schema')) {
             $hasRecurring = $pdo->query("SHOW TABLES LIKE 'recurring_expenses'")->rowCount() > 0;
             $hasCats = $pdo->query("SHOW TABLES LIKE 'financial_categories'")->rowCount() > 0;
             $hasPatrimony = $pdo->query("SHOW TABLES LIKE 'patrimony_assets'")->rowCount() > 0;
+            $hasPayoutAudit = $pdo->query("SHOW TABLES LIKE 'teacher_payout_audit_logs'")->rowCount() > 0;
             $hasSettledBy = $pdo->query("SHOW COLUMNS FROM `payments` LIKE 'settled_by'")->rowCount() > 0;
             $hasPixKey = $pdo->query("SHOW COLUMNS FROM `users` LIKE 'pix_key'")->rowCount() > 0;
             $hasCashCat = $pdo->query("SHOW COLUMNS FROM `cash_movements` LIKE 'category'")->rowCount() > 0;
@@ -257,7 +258,7 @@ if (!function_exists('sge_ensure_financial_schema')) {
                 $patColInfo = $pdo->query("SHOW COLUMNS FROM `patrimony_assets` LIKE 'condition_status'")->fetch(PDO::FETCH_ASSOC);
                 $patColType = strtolower((string)($patColInfo['Type'] ?? ''));
             }
-            if ($hasClosing && $hasRecurring && $hasCats && $hasPatrimony && strpos($patColType, 'varchar') !== false && $hasSettledBy && $hasPixKey && $hasCashCat) {
+            if ($hasClosing && $hasRecurring && $hasCats && $hasPatrimony && $hasPayoutAudit && strpos($patColType, 'varchar') !== false && $hasSettledBy && $hasPixKey && $hasCashCat) {
                 return;
             }
         } catch (Exception $e) {
@@ -365,6 +366,22 @@ if (!function_exists('sge_ensure_financial_schema')) {
                 PRIMARY KEY (`id`),
                 KEY `idx_patrimony_status` (`condition_status`),
                 KEY `idx_patrimony_cat` (`category`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS `teacher_payout_audit_logs` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `payout_id` INT(11) NOT NULL,
+                `edited_by` INT(11) NOT NULL,
+                `old_amount` DECIMAL(10,2) NOT NULL,
+                `new_amount` DECIMAL(10,2) NOT NULL,
+                `old_method` VARCHAR(50) NOT NULL,
+                `new_method` VARCHAR(50) NOT NULL,
+                `old_reference_month` VARCHAR(7) NOT NULL,
+                `new_reference_month` VARCHAR(7) NOT NULL,
+                `reason` VARCHAR(255) NOT NULL,
+                `edited_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_tpal_payout` (`payout_id`),
+                KEY `idx_tpal_edited_at` (`edited_at`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
         ];
         foreach ($ddls as $sql) {
@@ -402,6 +419,9 @@ if (!function_exists('sge_ensure_financial_schema')) {
             ['financial_expenses', 'recurring_id', "ALTER TABLE `financial_expenses` ADD COLUMN `recurring_id` INT(11) NULL AFTER `notes`"],
             ['financial_expenses', 'reference_month', "ALTER TABLE `financial_expenses` ADD COLUMN `reference_month` VARCHAR(7) NULL AFTER `recurring_id`"],
             ['cash_movements', 'category', "ALTER TABLE `cash_movements` ADD COLUMN `category` VARCHAR(80) NULL AFTER `type`"],
+            ['teacher_payouts', 'updated_by', "ALTER TABLE `teacher_payouts` ADD COLUMN `updated_by` INT(11) NULL AFTER `notes`"],
+            ['teacher_payouts', 'updated_at', "ALTER TABLE `teacher_payouts` ADD COLUMN `updated_at` DATETIME NULL AFTER `updated_by`"],
+            ['teacher_payouts', 'edit_reason', "ALTER TABLE `teacher_payouts` ADD COLUMN `edit_reason` VARCHAR(255) NULL AFTER `updated_at`"],
         ];
         foreach ($cols as [$tbl, $col, $sql]) {
             try {
