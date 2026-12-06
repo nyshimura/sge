@@ -1412,7 +1412,7 @@ if ($isAjaxPost) {
             </form>
         </div>
 
-        <div class="kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
+        <div class="kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));">
             <div class="kpi-card-fin blue">
                 <label>Previsto no Período</label>
                 <h3>R$ <?php echo number_format($totalExpected, 2, ',', '.'); ?></h3>
@@ -1525,6 +1525,11 @@ if ($isAjaxPost) {
     </div>
 </div>
 
+<!-- MODAL: PAGAR DESPESA PENDENTE -->
+<div id="payExpenseModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content-custom" style="max-width:420px; text-align:left;">
+        <h3 style="margin-top:0;">Pagar Despesa</h3>
+        <p id="payExpenseTitle" style="margin-bottom:14px;"></p>
         <form method="POST" data-ajax-fin="1">
             <?php echo csrfField(); ?>
             <input type="hidden" name="action" value="pay_expense">
@@ -1547,6 +1552,11 @@ if ($isAjaxPost) {
     </div>
 </div>
 
+<!-- MODAL: PAGAR REPASSE AO PROFESSOR -->
+<div id="payoutModal" class="modal-overlay" style="display:none;">
+    <div class="modal-content-custom" style="max-width:450px; text-align:left;">
+        <h3 style="margin-top:0;">Registrar Repasse ao Professor</h3>
+        <p id="payoutTeacherLabel" style="margin-bottom:14px; font-weight:600; color:#0f172a;"></p>
         <form method="POST" data-ajax-fin="1">
             <?php echo csrfField(); ?>
             <input type="hidden" name="action" value="pay_teacher_payout">
