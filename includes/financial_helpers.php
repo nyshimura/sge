@@ -252,7 +252,12 @@ if (!function_exists('sge_ensure_financial_schema')) {
             $hasSettledBy = $pdo->query("SHOW COLUMNS FROM `payments` LIKE 'settled_by'")->rowCount() > 0;
             $hasPixKey = $pdo->query("SHOW COLUMNS FROM `users` LIKE 'pix_key'")->rowCount() > 0;
             $hasCashCat = $pdo->query("SHOW COLUMNS FROM `cash_movements` LIKE 'category'")->rowCount() > 0;
-            if ($hasClosing && $hasRecurring && $hasCats && $hasPatrimony && $hasSettledBy && $hasPixKey && $hasCashCat) {
+            $patColType = '';
+            if ($hasPatrimony) {
+                $patColInfo = $pdo->query("SHOW COLUMNS FROM `patrimony_assets` LIKE 'condition_status'")->fetch(PDO::FETCH_ASSOC);
+                $patColType = strtolower((string)($patColInfo['Type'] ?? ''));
+            }
+            if ($hasClosing && $hasRecurring && $hasCats && $hasPatrimony && strpos($patColType, 'varchar') !== false && $hasSettledBy && $hasPixKey && $hasCashCat) {
                 return;
             }
         } catch (Exception $e) {
@@ -353,7 +358,7 @@ if (!function_exists('sge_ensure_financial_schema')) {
                 `acquisition_value` DECIMAL(10,2) NOT NULL,
                 `residual_value` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
                 `useful_life_months` INT(11) NOT NULL DEFAULT 60,
-                `condition_status` ENUM('Em uso','Em manutenção','Baixado') NOT NULL DEFAULT 'Em uso',
+                `condition_status` VARCHAR(40) NOT NULL DEFAULT 'Em uso',
                 `notes` TEXT NULL,
                 `created_by` INT(11) NULL,
                 `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -405,6 +410,15 @@ if (!function_exists('sge_ensure_financial_schema')) {
                 }
             } catch (Exception $e) {}
         }
+
+        // Garante condition_status em VARCHAR(40) para evitar rejeição de acentos em ENUM
+        try {
+            $patCol = $pdo->query("SHOW COLUMNS FROM `patrimony_assets` LIKE 'condition_status'")->fetch(PDO::FETCH_ASSOC);
+            if ($patCol && stripos((string)$patCol['Type'], 'enum') !== false) {
+                $pdo->exec("ALTER TABLE `patrimony_assets` MODIFY COLUMN `condition_status` VARCHAR(40) NOT NULL DEFAULT 'Em uso'");
+                $pdo->exec("UPDATE `patrimony_assets` SET `condition_status` = 'Em manutenção' WHERE `condition_status` = '' OR `condition_status` LIKE 'Em manuten%'");
+            }
+        } catch (Exception $e) {}
     }
 }
 

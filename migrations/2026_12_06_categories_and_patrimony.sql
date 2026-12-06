@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS `patrimony_assets` (
     `acquisition_value` DECIMAL(10,2) NOT NULL,
     `residual_value` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
     `useful_life_months` INT(11) NOT NULL DEFAULT 60,
-    `condition_status` ENUM('Em uso','Em manutenção','Baixado') NOT NULL DEFAULT 'Em uso',
+    `condition_status` VARCHAR(40) NOT NULL DEFAULT 'Em uso',
     `notes` TEXT NULL,
     `created_by` INT(11) NULL,
     `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

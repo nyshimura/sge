@@ -1164,7 +1164,7 @@ $renderPatrimonioContent = function () use ($patrimonyAssets, $patTotalAcq, $pat
                     <?php if (!empty($patrimonyAssets)): ?>
                         <?php foreach ($patrimonyAssets as $pa):
                             $d = $pa['dep'];
-                            $st = $pa['condition_status'];
+                            $st = trim((string)$pa['condition_status']) !== '' ? $pa['condition_status'] : 'Em uso';
                             $rowBg = $st === 'Em manutenção' ? '#fffbeb' : ($st === 'Baixado' ? '#fef2f2' : 'transparent');
                             $badgeStyle = $st === 'Em uso'
                                 ? 'background:#dcfce7; color:#15803d; border:1px solid #bbf7d0;'
@@ -1211,9 +1211,9 @@ $renderPatrimonioContent = function () use ($patrimonyAssets, $patTotalAcq, $pat
                                             <input type="hidden" name="action" value="update_patrimony_status">
                                             <input type="hidden" name="pat_id" value="<?php echo (int)$pa['id']; ?>">
                                             <select name="pat_new_status" onchange="submitFinAjaxForm(this.form)" class="fin-input" style="padding:5px 8px; font-size:0.8rem; min-width:145px;">
-                                                <option value="Em uso" <?php echo $st === 'Em uso' ? 'selected' : ''; ?>>Alterar: Em uso</option>
-                                                <option value="Em manutenção" <?php echo $st === 'Em manutenção' ? 'selected' : ''; ?>>Alterar: Em manutenção</option>
-                                                <option value="Baixado" <?php echo $st === 'Baixado' ? 'selected' : ''; ?>>Alterar: Baixado</option>
+                                                <option value="Em uso" <?php echo $st === 'Em uso' ? 'selected' : ''; ?>>Em uso</option>
+                                                <option value="Em manutenção" <?php echo $st === 'Em manutenção' ? 'selected' : ''; ?>>Em manutenção</option>
+                                                <option value="Baixado" <?php echo $st === 'Baixado' ? 'selected' : ''; ?>>Baixado</option>
                                             </select>
                                         </form>
                                     </div>
