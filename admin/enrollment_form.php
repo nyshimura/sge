@@ -178,6 +178,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['cert_action']) && !i
         }
 
         $pdo->commit();
+        if (!$isEdit && function_exists('sge_send_enrollment_notification_email')) {
+            sge_send_enrollment_notification_email($pdo, $sid, $cid, $status);
+        }
         header("Location: enrollment_form.php?sid=$sid&cid=$cid&msg=$msgType");
         exit;
 

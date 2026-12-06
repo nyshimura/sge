@@ -149,4 +149,83 @@ function concluirMatricula($pdo, $studentId, $courseId, $reason = 'conclusao') {
         ':cid' => $courseId
     ]);
 }
+
+/**
+ * Envia e-mail de notificação ao aluno e ao responsável (se houver)
+ * quando uma nova matrícula é atribuída pela administração, orientando
+ * o acesso ao portal para ler e aceitar o contrato e os termos.
+ */
+function sge_send_enrollment_notification_email(PDO $pdo, int $studentId, int $courseId, string $status = 'Aprovada'): bool {
+    $libPath = __DIR__ . '/../libs/phpmailer';
+    if (!file_exists($libPath . '/PHPMailer.php')) {
+        return false;
+    }
+
+    try {
+        $settings = $pdo->query("SELECT smtpServer, smtpPort, smtpUser, smtpPass FROM system_settings WHERE id = 1 LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if (empty($settings['smtpServer']) || empty($settings['smtpUser'])) {
+            return false;
+        }
+
+        $stStu = $pdo->prepare("SELECT firstName, lastName, email, guardianName, guardianEmail FROM users WHERE id = ? LIMIT 1");
+        $stStu->execute([$studentId]);
+        $stu = $stStu->fetch(PDO::FETCH_ASSOC);
+
+        $stCourse = $pdo->prepare("SELECT name FROM courses WHERE id = ? LIMIT 1");
+        $stCourse->execute([$courseId]);
+        $courseName = (string)($stCourse->fetchColumn() ?: 'Curso CCRN');
+
+        $schoolName = (string)($pdo->query("SELECT name FROM school_profile WHERE id = 1 LIMIT 1")->fetchColumn() ?: 'Centro Cultural Rebecca Nishimura');
+
+        if (!$stu) return false;
+
+        $recipients = [];
+        if (!empty($stu['email']) && filter_var($stu['email'], FILTER_VALIDATE_EMAIL)) {
+            $recipients[strtolower($stu['email'])] = trim($stu['firstName'] . ' ' . ($stu['lastName'] ?? ''));
+        }
+        if (!empty($stu['guardianEmail']) && filter_var($stu['guardianEmail'], FILTER_VALIDATE_EMAIL)) {
+            $recipients[strtolower($stu['guardianEmail'])] = trim($stu['guardianName'] ?: 'Responsável');
+        }
+        if (empty($recipients)) return false;
+
+        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        $portalUrl = $scheme . '://' . $host . '/login.php';
+        $studentFullName = trim($stu['firstName'] . ' ' . ($stu['lastName'] ?? ''));
+
+        require_once $libPath . '/Exception.php';
+        require_once $libPath . '/PHPMailer.php';
+        require_once $libPath . '/SMTP.php';
+
+        $mail = new \PHPMailer\PHPMailer\PHPMailer(true);
+        $mail->isSMTP();
+        $mail->Host       = $settings['smtpServer'];
+        $mail->SMTPAuth   = true;
+        $mail->Username   = $settings['smtpUser'];
+        $mail->Password   = $settings['smtpPass'];
+        $mail->SMTPSecure = ((int)($settings['smtpPort'] ?? 465) === 465)
+            ? \PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_SMTPS
+            : \PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_STARTTLS;
+        $mail->Port       = (int)($settings['smtpPort'] ?? 465);
+        $mail->CharSet    = 'UTF-8';
+
+        $mail->setFrom($settings['smtpUser'], $schoolName);
+        foreach ($recipients as $addr => $rName) {
+            $mail->addAddress($addr, $rName);
+        }
+
+        $mail->isHTML(true);
+        $mail->Subject = "Confirmação de Matrícula - {$courseName} ({$schoolName})";
+        $mail->Body    = "Olá,<br><br>"
+                       . "Informamos que o(a) aluno(a) <strong>" . htmlspecialchars($studentFullName) . "</strong> foi vinculado(a) à turma <strong>" . htmlspecialchars($courseName) . "</strong> (Situação: <strong>" . htmlspecialchars($status) . "</strong>).<br><br>"
+                       . "Para concluir a confirmação e manter o registro de ciência, acesse o portal abaixo para <strong>ler e aceitar o Contrato e os Termos</strong>:<br><br>"
+                       . "<a href='" . htmlspecialchars($portalUrl) . "' style='display:inline-block;padding:10px 18px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;'>Acessar Portal e Confirmar Termos</a><br><br>"
+                       . "Atenciosamente,<br>" . htmlspecialchars($schoolName);
+        $mail->AltBody = "O(a) aluno(a) {$studentFullName} foi vinculado(a) à turma {$courseName} ({$status}). Acesse {$portalUrl} para ler e aceitar o contrato e os termos.";
+        $mail->send();
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
 ?>
