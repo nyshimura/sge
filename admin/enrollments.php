@@ -120,19 +120,49 @@ if ($filterStatus) { $where .= " AND e.status = :st"; $params[':st'] = $filterSt
 if ($search) { $where .= " AND (u.firstName LIKE :s OR u.lastName LIKE :s OR u.email LIKE :s)"; $params[':s'] = "%$search%"; }
 
 $coursesList = $pdo->query("SELECT id, name FROM courses ORDER BY name ASC")->fetchAll();
-$enrollCounts = ['ALL' => 0, 'Aprovada' => 0, 'Pendente' => 0, 'Concluida' => 0, 'Cancelada' => 0];
+$enrollCounts = ['ALL' => 0, 'Aprovada' => 0, 'Pendente' => 0, 'Concluida' => 0, 'Cancelada' => 0, 'UNENROLLED' => 0];
 try {
     foreach ($pdo->query("SELECT status, COUNT(*) as qty FROM enrollments GROUP BY status")->fetchAll(PDO::FETCH_ASSOC) as $ec) {
         $q = (int)$ec['qty'];
         $enrollCounts['ALL'] += $q;
         if (isset($enrollCounts[$ec['status']])) $enrollCounts[$ec['status']] += $q;
     }
+    $enrollCounts['UNENROLLED'] = (int)$pdo->query("SELECT COUNT(*) FROM users u WHERE u.role = 'student' AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.studentId = u.id)")->fetchColumn();
 } catch (Exception $e) {}
 
-$sql = "SELECT e.*, u.firstName, u.lastName, u.email, u.profilePicture, c.name as courseName, c.monthlyFee as baseFee 
-        FROM enrollments e JOIN users u ON e.studentId = u.id JOIN courses c ON e.courseId = c.id $where ORDER BY e.enrollmentDate DESC";
-$stmt = $pdo->prepare($sql); $stmt->execute($params);
-$enrollments = $stmt->fetchAll();
+$enrollments = [];
+$unenrolledStudents = [];
+if ($filterStatus === 'UNENROLLED') {
+    $uSql = "SELECT u.id, u.firstName, u.lastName, u.email, u.cpf, u.phone, u.profilePicture, u.created_at
+             FROM users u
+             WHERE u.role = 'student' AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.studentId = u.id)";
+    $uParams = [];
+    if ($search !== '') {
+        $uSql .= " AND (CONCAT(u.firstName, ' ', COALESCE(u.lastName,'')) LIKE :s OR u.email LIKE :s OR u.cpf LIKE :s)";
+        $uParams[':s'] = "%$search%";
+    }
+    $uSql .= " ORDER BY u.id DESC";
+    $stU = $pdo->prepare($uSql);
+    $stU->execute($uParams);
+    $unenrolledStudents = $stU->fetchAll(PDO::FETCH_ASSOC);
+} else {
+    $sql = "SELECT e.*, u.firstName, u.lastName, u.email, u.profilePicture, c.name as courseName, c.monthlyFee as baseFee 
+            FROM enrollments e JOIN users u ON e.studentId = u.id JOIN courses c ON e.courseId = c.id $where ORDER BY e.enrollmentDate DESC";
+    $stmt = $pdo->prepare($sql); $stmt->execute($params);
+    $enrollments = $stmt->fetchAll();
+
+    // Quando busca por nome/email sem filtro de turma/status, inclui alunos sem matrícula para facilitar atribuição
+    if ($search !== '' && $filterCourse === 0 && $filterStatus === '') {
+        $stU = $pdo->prepare("SELECT u.id, u.firstName, u.lastName, u.email, u.cpf, u.phone, u.profilePicture, u.created_at
+                              FROM users u
+                              WHERE u.role = 'student'
+                                AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.studentId = u.id)
+                                AND (CONCAT(u.firstName, ' ', COALESCE(u.lastName,'')) LIKE :s OR u.email LIKE :s OR u.cpf LIKE :s)
+                              ORDER BY u.firstName ASC LIMIT 20");
+        $stU->execute([':s' => "%$search%"]);
+        $unenrolledStudents = $stU->fetchAll(PDO::FETCH_ASSOC);
+    }
+}
 
 function buildEnrollQueryUrl($overrides = []) {
     $base = [
@@ -225,6 +255,10 @@ function buildEnrollQueryUrl($overrides = []) {
             <div><div class="kf-label">Canceladas</div><div class="kf-count" style="color:#b91c1c;"><?php echo $enrollCounts['Cancelada']; ?></div></div>
             <div class="kf-icon" style="background:#fee2e2; color:#b91c1c;"><i class="fas fa-ban"></i></div>
         </a>
+        <a href="<?php echo buildEnrollQueryUrl(['status' => 'UNENROLLED', 'course' => 0]); ?>" class="kpi-filter-card <?php echo ($filterStatus === 'UNENROLLED') ? 'active' : ''; ?>">
+            <div><div class="kf-label">Sem Matrícula</div><div class="kf-count" style="color:#475569;"><?php echo $enrollCounts['UNENROLLED']; ?></div></div>
+            <div class="kf-icon" style="background:#f1f5f9; color:#475569;"><i class="fas fa-user-plus"></i></div>
+        </a>
     </div>
 
     <form method="GET" class="unified-filter-bar">
@@ -248,6 +282,42 @@ function buildEnrollQueryUrl($overrides = []) {
         </form>
     </div>
 
+    <?php if (!empty($unenrolledStudents)): ?>
+    <div class="card-box" style="padding: 0; overflow: hidden; margin-bottom: 18px; border-left: 4px solid #16a34a;">
+        <div style="padding: 12px 18px; background: #f0fdf4; border-bottom: 1px solid #bbf7d0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <strong style="color:#166534;"><i class="fas fa-user-plus"></i> Alunos sem matrícula (<?php echo count($unenrolledStudents); ?>)</strong>
+            <small style="color:#15803d;">Clique em "Atribuir Turma" para matricular o aluno</small>
+        </div>
+        <div class="table-responsive">
+            <table class="custom-table">
+                <thead><tr><th>Aluno</th><th>Contato / CPF</th><th>Cadastro</th><th style="text-align:right;">Ação</th></tr></thead>
+                <tbody>
+                    <?php foreach ($unenrolledStudents as $us): ?>
+                        <tr>
+                            <td>
+                                <strong><?php echo htmlspecialchars(trim($us['firstName'] . ' ' . ($us['lastName'] ?? ''))); ?></strong>
+                                <div style="font-size:0.8rem; color:#64748b;"><?php echo htmlspecialchars($us['email']); ?></div>
+                            </td>
+                            <td style="font-size:0.84rem; color:#475569;">
+                                <?php echo htmlspecialchars($us['phone'] ?: ($us['cpf'] ?: '-')); ?>
+                            </td>
+                            <td style="font-size:0.84rem; color:#64748b;">
+                                <?php echo !empty($us['created_at']) ? date('d/m/Y', strtotime($us['created_at'])) : '-'; ?>
+                            </td>
+                            <td style="text-align:right;">
+                                <a href="enrollment_form.php?sid=<?php echo (int)$us['id']; ?>" class="btn-save btn-primary" style="background:#16a34a; padding:6px 12px; font-size:0.82rem; text-decoration:none; display:inline-flex; align-items:center; gap:5px;">
+                                    <i class="fas fa-plus"></i> Atribuir Turma
+                                </a>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($filterStatus !== 'UNENROLLED'): ?>
     <div class="card-box" style="padding: 0; overflow: hidden;">
         <div class="table-responsive">
             <table class="custom-table">
@@ -293,6 +363,11 @@ function buildEnrollQueryUrl($overrides = []) {
             </table>
         </div>
     </div>
+    <?php elseif (empty($unenrolledStudents)): ?>
+        <div class="card-box" style="text-align:center; padding:30px; color:#64748b;">
+            Nenhum aluno sem matrícula encontrado.
+        </div>
+    <?php endif; ?>
 </div>
 
 <div id="approveModal" class="modal-overlay" style="display: none;">
