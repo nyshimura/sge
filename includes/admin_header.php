@@ -48,15 +48,16 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <style>
         .btn-switch-role {
-            background: #2563eb; color: #fff; padding: 7px 12px; border-radius: 8px;
+            background: #2563eb !important; color: #fff !important; padding: 7px 12px; border-radius: 8px;
             text-decoration: none; font-size: 0.8rem; font-weight: 600;
             display: inline-flex; align-items: center; gap: 6px;
             white-space: nowrap; flex-shrink: 0; margin-right: 12px;
         }
+        .btn-switch-role span, .btn-switch-role i { color: #fff !important; }
         @media (max-width: 768px) {
             .top-bar { padding: 10px 14px !important; gap: 8px; }
             .btn-switch-role { padding: 0; width: 34px; height: 34px; justify-content: center; border-radius: 50%; margin-right: 8px; }
-            .btn-switch-role .switch-label { display: none; }
+            .btn-switch-role .btn-switch-role-text { display: none; }
         }
     </style>
 </head>
@@ -74,7 +75,7 @@ if (strpos($userPic, 'data:image') === false && !file_exists($userPic)) {
             <div class="user-info" style="display:flex; align-items:center; flex-shrink:0;">
                 <?php if (!$isAccountantUser): ?>
                 <a href="../switch_role.php?role=student" class="btn-switch-role" title="Acessar como Aluno">
-                    <i class="fas fa-user-graduate"></i> <span class="switch-label">Acessar como Aluno</span>
+                    <i class="fas fa-user-graduate"></i> <span class="btn-switch-role-text">Acessar como Aluno</span>
                 </a>
                 <?php endif; ?>
                 

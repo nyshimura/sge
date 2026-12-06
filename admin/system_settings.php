@@ -1115,12 +1115,12 @@ function submitFinCatAction(action, id) {
     .feedback-card { animation: slideDown 0.4s ease-out; }
     
     /* Estilos Switch */
-    .switch-label { position: relative; display: inline-flex; align-items: center; gap: 12px; cursor: pointer; font-weight: bold; color: #555; user-select: none; }
-    .switch-label input { opacity: 0; width: 0; height: 0; position: absolute; }
+    label.switch-label { position: relative; display: inline-flex; align-items: center; gap: 12px; cursor: pointer; font-weight: bold; color: #555; user-select: none; }
+    label.switch-label input { opacity: 0; width: 0; height: 0; position: absolute; }
     .slider-round { position: relative; width: 42px; height: 24px; background-color: #ccc; transition: .4s; border-radius: 34px; }
     .slider-round:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: white; transition: .4s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
-    .switch-label input:checked ~ .slider-round { background-color: #27ae60; }
-    .switch-label input:checked ~ .slider-round:before { transform: translateX(18px); }
+    label.switch-label input:checked ~ .slider-round { background-color: #27ae60; }
+    label.switch-label input:checked ~ .slider-round:before { transform: translateX(18px); }
 
     /* Estilos do Modal de Atualização (Identidade SGE) */
     .updater-modal-card {
