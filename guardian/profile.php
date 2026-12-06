@@ -103,6 +103,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Meu Perfil - <?php echo htmlspecialchars($schoolName); ?></title>
+    <link rel="icon" type="image/png" href="../assets/img/favicon.png">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#27ae60">
     <link rel="stylesheet" href="../assets/css/student.css?v=2.0">

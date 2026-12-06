@@ -252,6 +252,7 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Responsável - <?php echo htmlspecialchars($schoolName); ?></title>
+    <link rel="icon" type="image/png" href="../assets/img/favicon.png">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#27ae60">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -643,12 +644,17 @@ $userPic = !empty($me['profilePicture']) ? $me['profilePicture'] : ("https://api
     function dismissPwaBanner() {
         const b = document.getElementById('pwaInstallBanner');
         if (b) b.style.display = 'none';
-        localStorage.setItem('sge_pwa_guardian_dismissed', '1');
+        localStorage.setItem('sge_pwa_guardian_dismissed_at', String(Date.now()));
+    }
+    function shouldShowPwaBanner(key) {
+        if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) return false;
+        const ts = parseInt(localStorage.getItem(key) || '0', 10);
+        return !ts || (Date.now() - ts) > (6 * 60 * 60 * 1000);
     }
     window.addEventListener('beforeinstallprompt', (e) => {
         e.preventDefault();
         deferredPwaPrompt = e;
-        if (localStorage.getItem('sge_pwa_guardian_dismissed') === '1') return;
+        if (!shouldShowPwaBanner('sge_pwa_guardian_dismissed_at')) return;
         const b = document.getElementById('pwaInstallBanner');
         const btn = document.getElementById('pwaInstallBtn');
         if (b && btn) {

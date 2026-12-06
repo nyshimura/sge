@@ -1,5 +1,5 @@
 // teacher/sw.js - Service Worker (Portal do Professor)
-const CACHE_NAME = 'sge-teacher-v1';
+const CACHE_NAME = 'sge-teacher-v2';
 const STATIC_ASSETS = [
   '../assets/css/teacher.css?v=2.0',
   '../assets/img/pwa-teacher-192.png',
